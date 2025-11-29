@@ -142,6 +142,9 @@ async function initializeGame() {
         updateUI();
     }
     
+    // Update zoom indicator
+    updateZoomIndicator();
+    
     // Ensure action panel is hidden
     if (typeof showActionPanel !== 'undefined') {
         showActionPanel(null);
@@ -207,14 +210,53 @@ function renderMap() {
     // Update camera transform
     updateCameraTransform();
     
+    // Update zoom indicator
+    updateZoomIndicator();
+    
+    // Calculate visible world bounds for efficient culling
+    const mapContainerElement = document.querySelector('.map-container');
+    let visibleWorldBounds = null;
+    if (mapContainerElement) {
+        const containerRect = mapContainerElement.getBoundingClientRect();
+        const tileSize = TILE_SIZE * camera.zoom;
+        const buffer = tileSize * 2; // Buffer for off-screen tiles
+        
+        // Convert screen bounds to world bounds
+        const topLeft = screenToWorld(-buffer, -buffer);
+        const bottomRight = screenToWorld(containerRect.width + buffer, containerRect.height + buffer);
+        
+        visibleWorldBounds = {
+            minX: Math.floor(topLeft.x),
+            maxX: Math.ceil(bottomRight.x),
+            minY: Math.floor(topLeft.y),
+            maxY: Math.ceil(bottomRight.y)
+        };
+    }
+    
     // Track which tiles should be visible
     const visibleTiles = new Set();
     
-    // Render visible chunks
+    // Render visible chunks with optimized culling
     for (let chunkY = visibleRange.minChunkY; chunkY <= visibleRange.maxChunkY; chunkY++) {
         for (let chunkX = visibleRange.minChunkX; chunkX <= visibleRange.maxChunkX; chunkX++) {
             const chunk = getChunk(chunkX, chunkY);
             if (!chunk) continue;
+            
+            // Calculate chunk world bounds for early exit
+            const chunkWorldMinX = chunkX * CHUNK_SIZE;
+            const chunkWorldMaxX = chunkWorldMinX + CHUNK_SIZE - 1;
+            const chunkWorldMinY = chunkY * CHUNK_SIZE;
+            const chunkWorldMaxY = chunkWorldMinY + CHUNK_SIZE - 1;
+            
+            // Skip entire chunk if outside visible bounds
+            if (visibleWorldBounds && (
+                chunkWorldMaxX < visibleWorldBounds.minX ||
+                chunkWorldMinX > visibleWorldBounds.maxX ||
+                chunkWorldMaxY < visibleWorldBounds.minY ||
+                chunkWorldMinY > visibleWorldBounds.maxY
+            )) {
+                continue;
+            }
             
             for (let localY = 0; localY < CHUNK_SIZE; localY++) {
                 for (let localX = 0; localX < CHUNK_SIZE; localX++) {
@@ -223,26 +265,22 @@ function renderMap() {
                     
                     const worldX = tile.worldX;
                     const worldY = tile.worldY;
+                    
+                    // Early culling: skip if outside visible bounds
+                    if (visibleWorldBounds && (
+                        worldX < visibleWorldBounds.minX ||
+                        worldX > visibleWorldBounds.maxX ||
+                        worldY < visibleWorldBounds.minY ||
+                        worldY > visibleWorldBounds.maxY
+                    )) {
+                        continue;
+                    }
+                    
                     const tileKey = `${worldX},${worldY}`;
                     
                     // Skip if already processed
                     if (visibleTiles.has(tileKey)) continue;
                     visibleTiles.add(tileKey);
-                    
-                    // Calculate screen position to check visibility
-                    const screenPos = worldToScreen(worldX, worldY);
-                    const mapContainerElement = document.querySelector('.map-container');
-                    if (mapContainerElement) {
-                        const containerRect = mapContainerElement.getBoundingClientRect();
-                        const tileSize = TILE_SIZE * camera.zoom;
-                        const buffer = tileSize * 2;
-                        if (screenPos.x + tileSize + buffer < 0 || screenPos.x - buffer > containerRect.width ||
-                            screenPos.y + tileSize + buffer < 0 || screenPos.y - buffer > containerRect.height) {
-                            // Tile is off-screen, remove sprite if it exists
-                            removeTileSprite(worldX, worldY);
-                            continue;
-                        }
-                    }
                     
                     // Create or update sprite for this tile
                     const sprite = createTileSprite(worldX, worldY, tile.terrain);
@@ -279,11 +317,15 @@ function renderMap() {
     // Render units
     renderUnits();
     
-    // Render path preview
-    if (typeof currentPathPreview !== 'undefined' && currentPathPreview) {
-        renderPathPreviewPixi(currentPathPreview);
+    // Render path preview (after overlays and units so it appears on top)
+    if (typeof currentPathPreview !== 'undefined' && currentPathPreview && currentPathPreview.length > 1) {
+        if (typeof renderPathPreviewPixi !== 'undefined') {
+            renderPathPreviewPixi(currentPathPreview);
+        }
     } else {
-        clearPathPreviewPixi();
+        if (typeof clearPathPreviewPixi !== 'undefined') {
+            clearPathPreviewPixi();
+        }
     }
     
     // Restore enemy ranges if needed
@@ -631,6 +673,12 @@ function handleTileClick(event) {
         const canMove = reachableTiles.some(t => t.x === worldX && t.y === worldY);
         
         if (canMove && !clickedTile.unit) {
+            // Store original position before movement (for undo)
+            if (!selectedUnit.originalX && !selectedUnit.originalY) {
+                selectedUnit.originalX = selectedUnit.x;
+                selectedUnit.originalY = selectedUnit.y;
+            }
+            
             // Move unit with animation
             const path = findPath(selectedUnit.x, selectedUnit.y, worldX, worldY, selectedUnit.mov);
             if (path && path.length > 1) {
@@ -673,6 +721,12 @@ function handleTileClick(event) {
             });
             
             if (bestAdjacent) {
+                // Store original position before movement (for undo)
+                if (!selectedUnit.originalX && !selectedUnit.originalY) {
+                    selectedUnit.originalX = selectedUnit.x;
+                    selectedUnit.originalY = selectedUnit.y;
+                }
+                
                 const path = findPath(selectedUnit.x, selectedUnit.y, bestAdjacent.x, bestAdjacent.y, selectedUnit.mov);
                 if (path && path.length > 1) {
                     animateUnitMovement(selectedUnit, path).then(() => {
@@ -1423,6 +1477,117 @@ function initializeEventListeners() {
         });
     }
     
+    // Cancel button
+    const cancelActionBtn = document.getElementById('cancelActionBtn');
+    if (cancelActionBtn) {
+        cancelActionBtn.addEventListener('click', () => {
+            const selectedUnit = getSelectedUnit();
+            if (!selectedUnit) return;
+            
+            // If unit has moved but not acted, undo movement
+            if (selectedUnit.moved && !selectedUnit.acted && selectedUnit.originalX !== undefined && selectedUnit.originalY !== undefined) {
+                // Restore original position
+                const originalX = selectedUnit.originalX;
+                const originalY = selectedUnit.originalY;
+                
+                // Move unit back to original position
+                if (typeof moveUnit !== 'undefined') {
+                    moveUnit(selectedUnit, originalX, originalY);
+                } else {
+                    // Fallback: manually update position
+                    if (typeof removeUnitFromTile !== 'undefined') {
+                        removeUnitFromTile(selectedUnit.x, selectedUnit.y);
+                    }
+                    selectedUnit.x = originalX;
+                    selectedUnit.y = originalY;
+                    if (typeof setUnitOnTile !== 'undefined') {
+                        setUnitOnTile(originalX, originalY, selectedUnit);
+                    }
+                }
+                
+                // Reset movement flag
+                selectedUnit.moved = false;
+                
+                // Clear original position storage
+                selectedUnit.originalX = undefined;
+                selectedUnit.originalY = undefined;
+                
+                // Clear attack mode if active
+                selectedUnit.attackMode = false;
+                const attackBtn = document.getElementById('attackBtn');
+                if (attackBtn) {
+                    attackBtn.classList.remove('active');
+                }
+                
+                // Transition back to UNIT_SELECTED state
+                if (typeof gameStateMachine !== 'undefined' && gameStateMachine.transition) {
+                    gameStateMachine.transition(GAME_STATES.UNIT_SELECTED, { unit: selectedUnit });
+                }
+                
+                // Clear overlays and show movement range again
+                if (typeof clearOverlays !== 'undefined') {
+                    clearOverlays();
+                }
+                if (typeof clearAttackRange !== 'undefined') {
+                    clearAttackRange();
+                }
+                if (typeof clearPathPreview !== 'undefined') {
+                    clearPathPreview();
+                }
+                if (typeof showMovementRange !== 'undefined') {
+                    showMovementRange(selectedUnit);
+                }
+                
+                if (typeof addLogEntry !== 'undefined') {
+                    addLogEntry(`${selectedUnit.name} cancels movement`, 'info');
+                }
+                
+                // Update UI and render
+                if (typeof updateUI !== 'undefined') {
+                    updateUI();
+                }
+                renderMap();
+                return;
+            }
+            
+            // Exit attack mode if active
+            if (selectedUnit.attackMode) {
+                selectedUnit.attackMode = false;
+                const attackBtn = document.getElementById('attackBtn');
+                if (attackBtn) {
+                    attackBtn.classList.remove('active');
+                }
+                
+                // Transition back to UNIT_SELECTED state
+                if (typeof gameStateMachine !== 'undefined' && gameStateMachine.transition) {
+                    gameStateMachine.transition(GAME_STATES.UNIT_SELECTED, { unit: selectedUnit });
+                }
+                
+                // Clear attack range and show movement range
+                if (typeof clearAttackRange !== 'undefined') {
+                    clearAttackRange();
+                }
+                if (typeof showMovementRange !== 'undefined') {
+                    showMovementRange(selectedUnit);
+                }
+                
+                if (typeof addLogEntry !== 'undefined') {
+                    addLogEntry(`${selectedUnit.name} cancels action`, 'info');
+                }
+            } else {
+                // If not in attack mode, just clear overlays and path preview
+                if (typeof clearOverlays !== 'undefined') {
+                    clearOverlays();
+                }
+                if (typeof clearPathPreview !== 'undefined') {
+                    clearPathPreview();
+                }
+            }
+            
+            renderMap();
+        });
+    }
+    
     // Wait button
     const waitBtn = document.getElementById('waitBtn');
     if (waitBtn) {
@@ -1622,7 +1787,15 @@ function setupZoomAndPan() {
         camera.x += worldBefore.x - worldAfter.x;
         camera.y += worldBefore.y - worldAfter.y;
         
-        renderMap();
+        updateZoomIndicator();
+        
+        // Throttle renders during zoom for better performance
+        if (!window._renderThrottle) {
+            window._renderThrottle = requestAnimationFrame(() => {
+                renderMap();
+                window._renderThrottle = null;
+            });
+        }
     }, { passive: false });
     
     // Mouse drag pan - attach to PixiJS canvas if available, otherwise DOM
@@ -1709,6 +1882,7 @@ function setupZoomAndPan() {
     if (zoomInBtn) {
         zoomInBtn.addEventListener('click', () => {
             camera.zoom = Math.min(camera.maxZoom, camera.zoom + 0.2);
+            updateZoomIndicator();
             renderMap();
         });
     }
@@ -1717,6 +1891,7 @@ function setupZoomAndPan() {
     if (zoomOutBtn) {
         zoomOutBtn.addEventListener('click', () => {
             camera.zoom = Math.max(camera.minZoom, camera.zoom - 0.2);
+            updateZoomIndicator();
             renderMap();
         });
     }
@@ -1807,6 +1982,15 @@ async function animateUnitMovement(unit, path) {
     
     // Clear movement flag - movement complete
     isUnitMoving = false;
+}
+
+// Update zoom level indicator
+function updateZoomIndicator() {
+    const zoomIndicator = document.getElementById('zoomIndicator');
+    if (zoomIndicator) {
+        const zoomPercent = Math.round(camera.zoom * 100);
+        zoomIndicator.textContent = `${zoomPercent}%`;
+    }
 }
 
 // Start game when page loads

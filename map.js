@@ -59,6 +59,8 @@ let mapContainer = null;
 // Global seed for procedural generation (deterministic)
 const MAP_SEED_X = 1234.567;
 const MAP_SEED_Y = 9876.543;
+const BIOME_SEED_X = 5678.901; // Different seed for biome generation
+const BIOME_SEED_Y = 2345.678;
 
 // Noise-based terrain generation system
 // Simple hash-based noise function (efficient and deterministic)
@@ -173,6 +175,70 @@ const TERRAIN_GENERATION_CONFIG = {
     defaultTerrain: TERRAIN_TYPES.PLAINS
 };
 
+// Biome types
+const BIOME_TYPES = {
+    DESERT: 'desert',
+    TUNDRA: 'tundra',
+    JUNGLE: 'jungle',
+    PLAINS: 'plains',
+    SAHEL: 'sahel'
+};
+
+// Biome configuration
+const BIOME_CONFIG = {
+    [BIOME_TYPES.PLAINS]: {
+        name: 'Plains',
+        tintColor: 0xFFFFFF, // No tint (white)
+        noiseScaleMultiplier: 1.0, // Base scale
+        noiseOctaves: 3,
+        allowedTerrains: [TERRAIN_TYPES.PLAINS, TERRAIN_TYPES.FOREST, TERRAIN_TYPES.MOUNTAIN, TERRAIN_TYPES.WATER, TERRAIN_TYPES.FORT],
+        terrainThresholdAdjustments: {}
+    },
+    [BIOME_TYPES.DESERT]: {
+        name: 'Desert',
+        tintColor: 0xFFE4B5, // Sandy beige tint
+        noiseScaleMultiplier: 1.2, // Slightly more spread out
+        noiseOctaves: 2, // Less detail
+        allowedTerrains: [TERRAIN_TYPES.PLAINS, TERRAIN_TYPES.MOUNTAIN], // No forests, rare water
+        terrainThresholdAdjustments: {
+            [TERRAIN_TYPES.WATER]: { max: 0.08 } // Less water in desert
+        }
+    },
+    [BIOME_TYPES.TUNDRA]: {
+        name: 'Tundra',
+        tintColor: 0xE6E6FA, // Light blue/purple tint (snowy)
+        noiseScaleMultiplier: 0.9, // More compact features
+        noiseOctaves: 3,
+        allowedTerrains: [TERRAIN_TYPES.PLAINS, TERRAIN_TYPES.MOUNTAIN, TERRAIN_TYPES.WATER],
+        terrainThresholdAdjustments: {
+            [TERRAIN_TYPES.WATER]: { max: 0.20 }, // More water (frozen lakes)
+            [TERRAIN_TYPES.FOREST]: { min: 0.60, max: 0.70 } // Narrower forest range
+        }
+    },
+    [BIOME_TYPES.JUNGLE]: {
+        name: 'Jungle',
+        tintColor: 0x90EE90, // Green tint
+        noiseScaleMultiplier: 0.8, // Denser features
+        noiseOctaves: 4, // More detail
+        allowedTerrains: [TERRAIN_TYPES.FOREST, TERRAIN_TYPES.PLAINS, TERRAIN_TYPES.WATER],
+        terrainThresholdAdjustments: {
+            [TERRAIN_TYPES.FOREST]: { min: 0.45, max: 0.75 }, // Wider forest range
+            [TERRAIN_TYPES.WATER]: { max: 0.18 } // More water (rivers)
+        }
+    },
+    [BIOME_TYPES.SAHEL]: {
+        name: 'Sahel',
+        tintColor: 0xF5DEB3, // Wheat/tan tint
+        noiseScaleMultiplier: 1.1,
+        noiseOctaves: 3,
+        allowedTerrains: [TERRAIN_TYPES.PLAINS, TERRAIN_TYPES.FOREST, TERRAIN_TYPES.WATER],
+        terrainThresholdAdjustments: {
+            [TERRAIN_TYPES.FOREST]: { min: 0.60, max: 0.68 }, // Narrower, higher forest range
+            [TERRAIN_TYPES.WATER]: { max: 0.10 } // Rare water
+        }
+    }
+};
+
 // Get chunk coordinates from world coordinates
 function getChunkCoords(worldX, worldY) {
     const chunkX = Math.floor(worldX / CHUNK_SIZE);
@@ -192,6 +258,160 @@ function getChunkKey(chunkX, chunkY) {
     return `${chunkX},${chunkY}`;
 }
 
+// Track biome chunk counts
+const biomeChunkCounts = new Map();
+const MAX_CHUNKS_PER_BIOME = 144;
+
+// Initialize biome counts
+function initializeBiomeCounts() {
+    for (const biomeType of Object.values(BIOME_TYPES)) {
+        biomeChunkCounts.set(biomeType, 0);
+    }
+}
+
+// Get biome count
+function getBiomeCount(biomeType) {
+    return biomeChunkCounts.get(biomeType) || 0;
+}
+
+// Increment biome count
+function incrementBiomeCount(biomeType) {
+    const current = biomeChunkCounts.get(biomeType) || 0;
+    biomeChunkCounts.set(biomeType, current + 1);
+}
+
+// Check if biome is at max capacity
+function isBiomeAtMax(biomeType) {
+    return getBiomeCount(biomeType) >= MAX_CHUNKS_PER_BIOME;
+}
+
+// Get biome for a chunk based on noise
+function getBiomeForChunk(chunkX, chunkY) {
+    // Use noise at chunk coordinates with different seed for biome determination
+    // Use lower frequency for smoother biome transitions
+    const biomeNoise = fbm(
+        chunkX * 0.1 + BIOME_SEED_X,
+        chunkY * 0.1 + BIOME_SEED_Y,
+        2, // Fewer octaves for smoother transitions
+        0.08, // Lower frequency for larger biome regions
+        1.0
+    );
+    
+    // Determine preferred biome based on noise thresholds
+    let preferredBiome;
+    if (biomeNoise < 0.2) {
+        preferredBiome = BIOME_TYPES.DESERT;
+    } else if (biomeNoise < 0.4) {
+        preferredBiome = BIOME_TYPES.SAHEL;
+    } else if (biomeNoise < 0.5) {
+        preferredBiome = BIOME_TYPES.PLAINS;
+    } else if (biomeNoise < 0.7) {
+        preferredBiome = BIOME_TYPES.JUNGLE;
+    } else {
+        preferredBiome = BIOME_TYPES.TUNDRA;
+    }
+    
+    // If preferred biome is at max, find alternative
+    if (isBiomeAtMax(preferredBiome)) {
+        // Find available biomes (not at max)
+        const availableBiomes = Object.values(BIOME_TYPES).filter(biome => !isBiomeAtMax(biome));
+        
+        if (availableBiomes.length === 0) {
+            // All biomes at max, return preferred anyway
+            return preferredBiome;
+        }
+        
+        // Choose biome closest to preferred based on noise value
+        // Map noise ranges to biomes
+        const biomeRanges = [
+            { biome: BIOME_TYPES.DESERT, min: 0.0, max: 0.2 },
+            { biome: BIOME_TYPES.SAHEL, min: 0.2, max: 0.4 },
+            { biome: BIOME_TYPES.PLAINS, min: 0.4, max: 0.5 },
+            { biome: BIOME_TYPES.JUNGLE, min: 0.5, max: 0.7 },
+            { biome: BIOME_TYPES.TUNDRA, min: 0.7, max: 1.0 }
+        ];
+        
+        // Find closest available biome to the noise value
+        let closestBiome = availableBiomes[0];
+        let minDistance = Infinity;
+        
+        for (const range of biomeRanges) {
+            if (availableBiomes.includes(range.biome)) {
+                const rangeCenter = (range.min + range.max) / 2;
+                const distance = Math.abs(biomeNoise - rangeCenter);
+                if (distance < minDistance) {
+                    minDistance = distance;
+                    closestBiome = range.biome;
+                }
+            }
+        }
+        
+        return closestBiome;
+    }
+    
+    return preferredBiome;
+}
+
+// Create biome-specific terrain generation config
+function createBiomeConfig(biomeType) {
+    const biome = BIOME_CONFIG[biomeType];
+    if (!biome) {
+        // Fallback to plains config
+        return TERRAIN_GENERATION_CONFIG;
+    }
+    
+    // Start with base config
+    const config = {
+        noiseScale: TERRAIN_GENERATION_CONFIG.noiseScale * biome.noiseScaleMultiplier,
+        noiseOctaves: biome.noiseOctaves,
+        terrainLayers: [],
+        defaultTerrain: TERRAIN_GENERATION_CONFIG.defaultTerrain
+    };
+    
+    // Create variation noise for progressive parameter changes
+    // This adds subtle variation even within the same biome
+    const variationNoise = noise2D(
+        biomeType.charCodeAt(0) * 0.05,
+        biomeType.charCodeAt(1) * 0.05
+    );
+    
+    // Apply progressive variation to noise scale (±10%)
+    const variationFactor = 0.9 + variationNoise * 0.2;
+    config.noiseScale *= variationFactor;
+    
+    // Copy and adjust terrain layers based on biome
+    for (const baseLayer of TERRAIN_GENERATION_CONFIG.terrainLayers) {
+        // Check if this terrain type is allowed in this biome
+        if (!biome.allowedTerrains.includes(baseLayer.type)) {
+            continue; // Skip this terrain type
+        }
+        
+        // Create adjusted layer
+        const adjustedLayer = {
+            type: baseLayer.type,
+            min: baseLayer.min,
+            max: baseLayer.max,
+            priority: baseLayer.priority
+        };
+        
+        // Apply biome-specific threshold adjustments
+        const adjustments = biome.terrainThresholdAdjustments[baseLayer.type];
+        if (adjustments) {
+            if (adjustments.min !== undefined) adjustedLayer.min = adjustments.min;
+            if (adjustments.max !== undefined) adjustedLayer.max = adjustments.max;
+        }
+        
+        // Apply progressive variation to thresholds (±5%)
+        const thresholdVariation = (variationNoise - 0.5) * 0.1;
+        adjustedLayer.min = Math.max(0, Math.min(1, adjustedLayer.min + thresholdVariation));
+        adjustedLayer.max = Math.max(0, Math.min(1, adjustedLayer.max + thresholdVariation));
+        
+        config.terrainLayers.push(adjustedLayer);
+    }
+    
+    return config;
+}
+
 // Generate a chunk at the given chunk coordinates
 function generateChunk(chunkX, chunkY) {
     const chunkKey = getChunkKey(chunkX, chunkY);
@@ -201,10 +421,20 @@ function generateChunk(chunkX, chunkY) {
         return chunkMap.get(chunkKey);
     }
     
+    // Determine biome for this chunk
+    const biomeType = getBiomeForChunk(chunkX, chunkY);
+    
+    // Increment biome count
+    incrementBiomeCount(biomeType);
+    
+    // Create biome-specific terrain generation config
+    const biomeConfig = createBiomeConfig(biomeType);
+    
     // Create new chunk
     const chunk = {
         chunkX,
         chunkY,
+        biome: biomeType,
         tiles: [],
         generated: true,
         lastAccessed: Date.now()
@@ -218,22 +448,23 @@ function generateChunk(chunkX, chunkY) {
             const worldX = chunkX * CHUNK_SIZE + localX;
             const worldY = chunkY * CHUNK_SIZE + localY;
             
-            // Calculate noise value for this position
+            // Calculate noise value for this position using biome-specific config
             const noiseValue = fbm(
                 worldX + MAP_SEED_X,
                 worldY + MAP_SEED_Y,
-                TERRAIN_GENERATION_CONFIG.noiseOctaves,
-                TERRAIN_GENERATION_CONFIG.noiseScale,
+                biomeConfig.noiseOctaves,
+                biomeConfig.noiseScale,
                 1.0
             );
             
-            // Determine terrain type from noise value
-            const terrain = getTerrainFromNoise(noiseValue);
+            // Determine terrain type from noise value using biome-specific config
+            const terrain = getTerrainFromNoise(noiseValue, biomeConfig);
             
             chunk.tiles[localY][localX] = {
                 worldX: worldX,
                 worldY: worldY,
                 terrain: terrain,
+                biome: biomeType, // Store biome in tile
                 unit: null,
                 movementOverlay: false,
                 rangeOverlay: false,
@@ -324,12 +555,13 @@ function unloadDistantChunks(viewportChunkX, viewportChunkY, viewportChunkWidth,
 // Initialize empty map (no longer needed, but kept for compatibility)
 function initializeMap() {
     chunkMap.clear();
+    initializeBiomeCounts();
 }
 
-// Generate terrain type based on noise value
-function getTerrainFromNoise(noiseValue) {
+// Generate terrain type based on noise value and config
+function getTerrainFromNoise(noiseValue, config = TERRAIN_GENERATION_CONFIG) {
     // Sort terrain layers by priority (lower priority = checked first)
-    const sortedLayers = [...TERRAIN_GENERATION_CONFIG.terrainLayers].sort((a, b) => a.priority - b.priority);
+    const sortedLayers = [...config.terrainLayers].sort((a, b) => a.priority - b.priority);
     
     // Check each terrain layer in priority order
     for (const layer of sortedLayers) {
@@ -339,7 +571,7 @@ function getTerrainFromNoise(noiseValue) {
     }
     
     // Default terrain if no layer matches
-    return TERRAIN_GENERATION_CONFIG.defaultTerrain;
+    return config.defaultTerrain;
 }
 
 // Generate initial map area (chunks will be generated on-demand)

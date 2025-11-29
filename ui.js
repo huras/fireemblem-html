@@ -23,6 +23,30 @@ function updateTurnIndicator() {
         phaseIndicator.textContent = phase === PHASES.PLAYER ? 'Player Phase' : 'Enemy Phase';
         phaseIndicator.className = `phase-indicator ${phase === PHASES.ENEMY ? 'enemy-phase' : ''}`;
     }
+    
+    // Update end turn button disabled state
+    updateEndTurnButton();
+}
+
+// Update end turn button disabled state based on current phase
+function updateEndTurnButton() {
+    const endTurnBtn = document.getElementById('endTurnBtn');
+    if (!endTurnBtn) return;
+    
+    const phase = getCurrentPhase ? getCurrentPhase() : PHASES.PLAYER;
+    const isPlayerPhase = phase === PHASES.PLAYER;
+    
+    // Disable button during non-player turns (enemy phase, battle phase, etc.)
+    endTurnBtn.disabled = !isPlayerPhase;
+    
+    // Add visual styling for disabled state
+    if (endTurnBtn.disabled) {
+        endTurnBtn.style.opacity = '0.5';
+        endTurnBtn.style.cursor = 'not-allowed';
+    } else {
+        endTurnBtn.style.opacity = '1';
+        endTurnBtn.style.cursor = 'pointer';
+    }
 }
 
 // Update selected unit info panel
@@ -478,14 +502,21 @@ async function animateMapBattle(attacker, defender, combatResults) {
             // Calculate HP after this attack
             const defenderHPAfter = defenderHPBefore - attack.damage;
             
-            // Animate attack
-            await animateAttackFlash(attackerElement, attack.critical);
-            await new Promise(resolve => setTimeout(resolve, 100));
+            // Animate attack using PixiJS if available
+            if (typeof animateUnitAttack !== 'undefined') {
+                await animateUnitAttack(attacker, defender, attack.critical);
+            } else {
+                // Fallback to DOM animation
+                await animateAttackFlash(attackerElement, attack.critical);
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
             
             // Animate hit effect and HP decrease
             await Promise.all([
                 animateHitEffect(defenderElement, attack.critical),
-                animateHPBar(defender, defenderHPBefore, Math.max(0, defenderHPAfter), defenderMaxHP, attack.critical)
+                (typeof animateHPBarPixi !== 'undefined' && typeof unitSpriteMap !== 'undefined' && unitSpriteMap.get(defender))
+                    ? animateHPBarPixi(defender, defenderHPBefore, Math.max(0, defenderHPAfter), defenderMaxHP, attack.critical)
+                    : animateHPBar(defender, defenderHPBefore, Math.max(0, defenderHPAfter), defenderMaxHP, attack.critical)
             ]);
             
             // Update defender HP for next calculations
@@ -493,8 +524,13 @@ async function animateMapBattle(attacker, defender, combatResults) {
             defenderHPBefore = Math.max(0, defenderHPAfter);
         } else {
             addLogEntry(`${attacker.name} missed!`, attacker.isPlayer ? 'player-action' : 'enemy-action');
-            await animateAttackFlash(attackerElement, false);
-            await new Promise(resolve => setTimeout(resolve, 100));
+            // Animate miss using PixiJS if available
+            if (typeof animateUnitAttack !== 'undefined') {
+                await animateUnitAttack(attacker, defender, false);
+            } else {
+                await animateAttackFlash(attackerElement, false);
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
         }
     }
     
@@ -516,14 +552,21 @@ async function animateMapBattle(attacker, defender, combatResults) {
             // Calculate HP after this attack
             const attackerHPAfter = attackerHPBefore - counter.damage;
             
-            // Animate counter-attack
-            await animateAttackFlash(defenderElement, counter.critical);
-            await new Promise(resolve => setTimeout(resolve, 100));
+            // Animate counter-attack using PixiJS if available
+            if (typeof animateUnitAttack !== 'undefined') {
+                await animateUnitAttack(defender, attacker, counter.critical);
+            } else {
+                // Fallback to DOM animation
+                await animateAttackFlash(defenderElement, counter.critical);
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
             
             // Animate hit effect and HP decrease
             await Promise.all([
                 animateHitEffect(attackerElement, counter.critical),
-                animateHPBar(attacker, attackerHPBefore, Math.max(0, attackerHPAfter), attackerMaxHP, counter.critical)
+                (typeof animateHPBarPixi !== 'undefined' && typeof unitSpriteMap !== 'undefined' && unitSpriteMap.get(attacker))
+                    ? animateHPBarPixi(attacker, attackerHPBefore, Math.max(0, attackerHPAfter), attackerMaxHP, counter.critical)
+                    : animateHPBar(attacker, attackerHPBefore, Math.max(0, attackerHPAfter), attackerMaxHP, counter.critical)
             ]);
             
             // Update attacker HP for next calculations
@@ -531,8 +574,13 @@ async function animateMapBattle(attacker, defender, combatResults) {
             attackerHPBefore = Math.max(0, attackerHPAfter);
         } else {
             addLogEntry(`${defender.name} missed!`, defender.isPlayer ? 'player-action' : 'enemy-action');
-            await animateAttackFlash(defenderElement, false);
-            await new Promise(resolve => setTimeout(resolve, 100));
+            // Animate miss using PixiJS if available
+            if (typeof animateUnitAttack !== 'undefined') {
+                await animateUnitAttack(defender, attacker, false);
+            } else {
+                await animateAttackFlash(defenderElement, false);
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
         }
     }
     
@@ -549,14 +597,21 @@ async function animateMapBattle(attacker, defender, combatResults) {
             // Calculate HP after this attack
             const defenderHPAfter = defenderHPBefore - second.damage;
             
-            // Animate second attack
-            await animateAttackFlash(attackerElement, second.critical);
-            await new Promise(resolve => setTimeout(resolve, 100));
+            // Animate second attack using PixiJS if available
+            if (typeof animateUnitAttack !== 'undefined') {
+                await animateUnitAttack(attacker, defender, second.critical);
+            } else {
+                // Fallback to DOM animation
+                await animateAttackFlash(attackerElement, second.critical);
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
             
             // Animate hit effect and HP decrease
             await Promise.all([
                 animateHitEffect(defenderElement, second.critical),
-                animateHPBar(defender, defenderHPBefore, Math.max(0, defenderHPAfter), defenderMaxHP, second.critical)
+                (typeof animateHPBarPixi !== 'undefined' && typeof unitSpriteMap !== 'undefined' && unitSpriteMap.get(defender))
+                    ? animateHPBarPixi(defender, defenderHPBefore, Math.max(0, defenderHPAfter), defenderMaxHP, second.critical)
+                    : animateHPBar(defender, defenderHPBefore, Math.max(0, defenderHPAfter), defenderMaxHP, second.critical)
             ]);
             
             // Update defender HP
@@ -575,14 +630,21 @@ async function animateMapBattle(attacker, defender, combatResults) {
             // Calculate HP after this attack
             const attackerHPAfter = attackerHPBefore - second.damage;
             
-            // Animate second attack
-            await animateAttackFlash(defenderElement, second.critical);
-            await new Promise(resolve => setTimeout(resolve, 100));
+            // Animate second attack using PixiJS if available
+            if (typeof animateUnitAttack !== 'undefined') {
+                await animateUnitAttack(defender, attacker, second.critical);
+            } else {
+                // Fallback to DOM animation
+                await animateAttackFlash(defenderElement, second.critical);
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
             
             // Animate hit effect and HP decrease
             await Promise.all([
                 animateHitEffect(attackerElement, second.critical),
-                animateHPBar(attacker, attackerHPBefore, Math.max(0, attackerHPAfter), attackerMaxHP, second.critical)
+                (typeof animateHPBarPixi !== 'undefined' && typeof unitSpriteMap !== 'undefined' && unitSpriteMap.get(attacker))
+                    ? animateHPBarPixi(attacker, attackerHPBefore, Math.max(0, attackerHPAfter), attackerMaxHP, second.critical)
+                    : animateHPBar(attacker, attackerHPBefore, Math.max(0, attackerHPAfter), attackerMaxHP, second.critical)
             ]);
             
             // Update attacker HP

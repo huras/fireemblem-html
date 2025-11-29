@@ -271,6 +271,11 @@ async function triggerBattle(attacker, defender, isPlayerPhase = true, skipForec
     gameState.battleActive = true;
     gameState.phase = PHASES.BATTLE;
     
+    // Update UI to disable end turn button during battle
+    if (typeof updateTurnIndicator !== 'undefined') {
+        updateTurnIndicator();
+    }
+    
     // Get weapons
     const attackerWeapon = typeof getUnitWeapon !== 'undefined' 
         ? getUnitWeapon(attacker) 
@@ -331,6 +336,11 @@ async function triggerBattle(attacker, defender, isPlayerPhase = true, skipForec
     // Return to appropriate phase
     gameState.battleActive = false;
     gameState.phase = isPlayerPhase ? PHASES.PLAYER : PHASES.ENEMY;
+    
+    // Update UI to re-enable end turn button if back to player phase
+    if (typeof updateTurnIndicator !== 'undefined') {
+        updateTurnIndicator();
+    }
 }
 
 // End battle (victory or defeat)

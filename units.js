@@ -138,6 +138,9 @@ function resetPlayerUnitTurnFlags() {
     getPlayerUnits().forEach(unit => {
         unit.moved = false;
         unit.acted = false;
+        // Clear original position storage
+        unit.originalX = undefined;
+        unit.originalY = undefined;
     });
 }
 

@@ -56,6 +56,7 @@ async function initializePixiJS() {
     // Initialize overlay and unit containers
     initializeOverlayContainer();
     initializeUnitContainer();
+    initializeParticleContainer();
 
     // Load terrain textures
     await loadTerrainTextures();
@@ -217,13 +218,28 @@ function returnSpriteToPool(sprite) {
 function createTileSprite(worldX, worldY, terrain) {
     const key = `${worldX},${worldY}`;
     
-    // Check if sprite already exists
+    // Check if sprite already exists (most common case - reuse existing sprite)
     if (activeSprites.has(key)) {
         const sprite = activeSprites.get(key);
-        // Update texture if terrain changed
+        // Only update if necessary (texture or tint changed)
         const texture = terrainTextures[terrain];
         if (texture && sprite.texture !== texture) {
             sprite.texture = texture;
+        }
+        
+        // Get biome info only if we need to update tint
+        // Cache biome in sprite to avoid repeated getTile() calls
+        if (!sprite._cachedBiomeTint) {
+            const tile = getTile(worldX, worldY);
+            const biomeType = (tile && tile.biome) ? tile.biome : (typeof BIOME_TYPES !== 'undefined' ? BIOME_TYPES.PLAINS : 'plains');
+            sprite._cachedBiomeTint = (typeof BIOME_CONFIG !== 'undefined' && BIOME_CONFIG[biomeType]) 
+                ? BIOME_CONFIG[biomeType].tintColor 
+                : 0xFFFFFF;
+        }
+        
+        // Only update tint if it changed
+        if (sprite.tint !== sprite._cachedBiomeTint) {
+            sprite.tint = sprite._cachedBiomeTint;
         }
         // Ensure hover border exists and is hidden
         if (!sprite.hoverBorder) {
@@ -309,6 +325,17 @@ function createTileSprite(worldX, worldY, terrain) {
     sprite.cursor = 'pointer';
     sprite.visible = true;
     sprite.sortableChildren = true; // Enable zIndex for children
+    
+    // Get biome info and cache it
+    const tile = getTile(worldX, worldY);
+    const biomeType = (tile && tile.biome) ? tile.biome : (typeof BIOME_TYPES !== 'undefined' ? BIOME_TYPES.PLAINS : 'plains');
+    const biomeTint = (typeof BIOME_CONFIG !== 'undefined' && BIOME_CONFIG[biomeType]) 
+        ? BIOME_CONFIG[biomeType].tintColor 
+        : 0xFFFFFF;
+    
+    // Apply biome tint and cache it
+    sprite.tint = biomeTint;
+    sprite._cachedBiomeTint = biomeTint;
 
     // Store world coordinates in sprite for event handling
     sprite.worldX = worldX;
@@ -464,13 +491,14 @@ function getOverlayGraphics(worldX, worldY, overlayType) {
     return graphics;
 }
 
-// Clear all overlays
+// Clear all overlays (but not path preview)
 function clearAllOverlays() {
     for (const graphics of overlayGraphicsMap.values()) {
         graphics.clear();
         graphics.destroy();
     }
     overlayGraphicsMap.clear();
+    // Note: path preview is NOT cleared here - it's managed separately
 }
 
 // Render overlay for a tile
@@ -541,6 +569,22 @@ function initializeUnitContainer() {
     pixiMapContainer.addChild(unitContainer);
 }
 
+// Emoji mapping for character classes
+const UNIT_EMOJI = {
+    'Myrmidon': '⚔️',
+    'Fighter': '🪓',
+    'Soldier': '🔱',
+    'default': '⚔️'
+};
+
+// Get emoji for unit
+function getUnitEmoji(unit) {
+    if (unit && unit.class) {
+        return UNIT_EMOJI[unit.class] || UNIT_EMOJI.default;
+    }
+    return UNIT_EMOJI.default;
+}
+
 // Create or update unit sprite
 function createUnitSprite(unit) {
     if (unitSpriteMap.has(unit)) {
@@ -552,11 +596,22 @@ function createUnitSprite(unit) {
     unitSpriteContainer.x = unit.x * TILE_SIZE;
     unitSpriteContainer.y = unit.y * TILE_SIZE;
     
-    // Create unit icon (using Graphics for now, can be replaced with texture)
-    const unitIcon = new PIXI.Graphics();
-    unitIcon.circle(TILE_SIZE / 2, TILE_SIZE / 2, TILE_SIZE / 3);
-    unitIcon.fill(unit.isPlayer ? 0x3B82F6 : 0xEF4444);
-    unitSpriteContainer.addChild(unitIcon);
+    // Create unit icon using emoji text
+    const unitEmoji = getUnitEmoji(unit);
+    const unitText = new PIXI.Text({
+        text: unitEmoji,
+        style: {
+            fontSize: TILE_SIZE * 0.8,
+            fontFamily: 'Arial, sans-serif',
+            align: 'center'
+        }
+    });
+    unitText.anchor.set(0.5);
+    unitText.x = TILE_SIZE / 2;
+    unitText.y = TILE_SIZE / 2 - 2; // Slightly above center for HP bar
+    unitText.tint = unit.isPlayer ? 0x3B82F6 : 0xEF4444; // Blue for player, red for enemy
+    unitSpriteContainer.addChild(unitText);
+    unitSpriteContainer.unitText = unitText; // Store reference for tinting during attacks
     
     // Create HP bar background
     const hpBarBg = new PIXI.Graphics();
@@ -572,6 +627,7 @@ function createUnitSprite(unit) {
     // Store references
     unitSpriteContainer.unit = unit;
     unitSpriteContainer.hpBarFill = hpBarFill;
+    unitSpriteContainer.baseTint = unit.isPlayer ? 0x3B82F6 : 0xEF4444; // Store base tint
     
     unitContainer.addChild(unitSpriteContainer);
     unitSpriteMap.set(unit, unitSpriteContainer);
@@ -606,6 +662,11 @@ function updateUnitSprite(unit) {
         unitSpriteContainer.hpBarFill.fill(0x00F932);
     }
     
+    // Reset tint to base if not animating
+    if (unitSpriteContainer.unitText && !unitSpriteContainer.isAnimating) {
+        unitSpriteContainer.unitText.tint = unitSpriteContainer.baseTint;
+    }
+    
     // Update opacity if unit has acted
     unitSpriteContainer.alpha = (unit.moved || unit.acted) ? 0.75 : 1.0;
 }
@@ -616,6 +677,270 @@ function removeUnitSprite(unit) {
     if (unitSpriteContainer) {
         unitSpriteContainer.destroy();
         unitSpriteMap.delete(unit);
+    }
+}
+
+// Animate HP bar decrease for PixiJS units
+async function animateHPBarPixi(unit, oldHP, newHP, maxHP, isCritical = false) {
+    const unitSpriteContainer = unitSpriteMap.get(unit);
+    if (!unitSpriteContainer || !unitSpriteContainer.hpBarFill) return;
+    
+    const oldPercent = (oldHP / maxHP) * 100;
+    const newPercent = (newHP / maxHP) * 100;
+    const oldWidth = (TILE_SIZE - 4) * (oldPercent / 100);
+    const newWidth = (TILE_SIZE - 4) * (newPercent / 100);
+    
+    // Animation duration (slightly longer for critical hits)
+    const duration = isCritical ? 800 : 600; // milliseconds
+    const startTime = performance.now();
+    
+    return new Promise(resolve => {
+        const animate = (currentTime) => {
+            const elapsed = currentTime - startTime;
+            const progress = Math.min(elapsed / duration, 1);
+            
+            // Ease-out function for smooth animation
+            const easeOut = 1 - Math.pow(1 - progress, 3);
+            
+            // Interpolate width
+            const currentWidth = oldWidth + (newWidth - oldWidth) * easeOut;
+            
+            // Update HP bar
+            unitSpriteContainer.hpBarFill.clear();
+            unitSpriteContainer.hpBarFill.rect(2, 2, currentWidth, 4);
+            
+            // Update color based on current HP percentage
+            const currentPercent = (currentWidth / (TILE_SIZE - 4)) * 100;
+            if (currentPercent <= 30) {
+                unitSpriteContainer.hpBarFill.fill(0xF90808);
+            } else if (currentPercent <= 60) {
+                unitSpriteContainer.hpBarFill.fill(0xFFD93D);
+            } else {
+                unitSpriteContainer.hpBarFill.fill(0x00F932);
+            }
+            
+            if (progress < 1) {
+                requestAnimationFrame(animate);
+            } else {
+                // Ensure final state is correct
+                unitSpriteContainer.hpBarFill.clear();
+                unitSpriteContainer.hpBarFill.rect(2, 2, newWidth, 4);
+                
+                // Final color
+                if (newPercent <= 30) {
+                    unitSpriteContainer.hpBarFill.fill(0xF90808);
+                } else if (newPercent <= 60) {
+                    unitSpriteContainer.hpBarFill.fill(0xFFD93D);
+                } else {
+                    unitSpriteContainer.hpBarFill.fill(0x00F932);
+                }
+                
+                resolve();
+            }
+        };
+        
+        requestAnimationFrame(animate);
+    });
+}
+
+// Particle system for attack effects
+let particleContainer = null;
+
+// Initialize particle container
+function initializeParticleContainer() {
+    if (!pixiMapContainer) return;
+    
+    if (!particleContainer) {
+        particleContainer = new PIXI.Container();
+        particleContainer.zIndex = 30; // Above units
+        pixiMapContainer.addChild(particleContainer);
+    }
+}
+
+// Create attack particles
+function createAttackParticles(x, y, color, isCritical = false) {
+    if (!particleContainer) {
+        initializeParticleContainer();
+    }
+    
+    const particleCount = isCritical ? 20 : 10;
+    const particles = [];
+    
+    for (let i = 0; i < particleCount; i++) {
+        const particle = new PIXI.Graphics();
+        const size = isCritical ? 4 : 2;
+        particle.circle(0, 0, size);
+        particle.fill(color);
+        
+        const angle = (Math.PI * 2 * i) / particleCount;
+        const speed = isCritical ? 8 + Math.random() * 4 : 4 + Math.random() * 2;
+        const distance = isCritical ? 20 + Math.random() * 10 : 10 + Math.random() * 5;
+        
+        particle.x = x + Math.cos(angle) * (TILE_SIZE / 4);
+        particle.y = y + Math.sin(angle) * (TILE_SIZE / 4);
+        
+        particle.vx = Math.cos(angle) * speed;
+        particle.vy = Math.sin(angle) * speed;
+        particle.life = 1.0;
+        particle.fadeSpeed = 0.02 + Math.random() * 0.02;
+        
+        particleContainer.addChild(particle);
+        particles.push(particle);
+    }
+    
+    return particles;
+}
+
+// Animate attack particles
+function animateAttackParticles(particles, duration = 500) {
+    return new Promise((resolve) => {
+        const startTime = performance.now();
+        
+        const animate = () => {
+            const elapsed = performance.now() - startTime;
+            const progress = elapsed / duration;
+            
+            if (progress >= 1) {
+                // Clean up particles
+                particles.forEach(particle => {
+                    if (particle.parent) {
+                        particle.parent.removeChild(particle);
+                    }
+                    particle.destroy();
+                });
+                resolve();
+                return;
+            }
+            
+            particles.forEach(particle => {
+                particle.x += particle.vx;
+                particle.y += particle.vy;
+                particle.vx *= 0.95; // Friction
+                particle.vy *= 0.95;
+                particle.life -= particle.fadeSpeed;
+                particle.alpha = Math.max(0, particle.life);
+            });
+            
+            requestAnimationFrame(animate);
+        };
+        
+        animate();
+    });
+}
+
+// Animate unit attack with tint and particles
+async function animateUnitAttack(attacker, defender, isCritical = false) {
+    const attackerSprite = unitSpriteMap.get(attacker);
+    const defenderSprite = unitSpriteMap.get(defender);
+    
+    if (!attackerSprite || !defenderSprite) return;
+    
+    // Mark as animating
+    attackerSprite.isAnimating = true;
+    defenderSprite.isAnimating = true;
+    
+    // Get positions
+    const attackerX = attackerSprite.x + TILE_SIZE / 2;
+    const attackerY = attackerSprite.y + TILE_SIZE / 2;
+    const defenderX = defenderSprite.x + TILE_SIZE / 2;
+    const defenderY = defenderSprite.y + TILE_SIZE / 2;
+    
+    // Attack color (red/orange for attack, yellow for critical)
+    const attackColor = isCritical ? 0xFFFF00 : 0xFF4444;
+    
+    // Create particles at attacker position
+    const attackParticles = createAttackParticles(attackerX, attackerY, attackColor, isCritical);
+    
+    // Animate attacker sprite: flash white/red and move slightly toward defender
+    const originalTint = attackerSprite.unitText.tint;
+    const originalX = attackerSprite.x;
+    const originalY = attackerSprite.y;
+    
+    // Calculate direction to defender
+    const dx = defenderX - attackerX;
+    const dy = defenderY - attackerY;
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    const moveDistance = Math.min(8, distance * 0.3);
+    const moveX = (dx / distance) * moveDistance;
+    const moveY = (dy / distance) * moveDistance;
+    
+    // Animation phases
+    const attackDuration = isCritical ? 400 : 300;
+    const phases = [
+        { time: 0.2, tint: 0xFFFFFF, x: originalX + moveX, y: originalY + moveY }, // Flash white, move forward
+        { time: 0.4, tint: attackColor, x: originalX + moveX, y: originalY + moveY }, // Attack color
+        { time: 0.6, tint: originalTint, x: originalX, y: originalY } // Return to original
+    ];
+    
+    const startTime = performance.now();
+    
+    const animate = () => {
+        const elapsed = performance.now() - startTime;
+        const progress = elapsed / attackDuration;
+        
+        if (progress >= 1) {
+            // Reset to original state
+            attackerSprite.unitText.tint = originalTint;
+            attackerSprite.x = originalX;
+            attackerSprite.y = originalY;
+            attackerSprite.isAnimating = false;
+            defenderSprite.isAnimating = false;
+            return;
+        }
+        
+        // Interpolate between phases
+        let currentPhase = 0;
+        for (let i = 0; i < phases.length - 1; i++) {
+            if (progress >= phases[i].time && progress < phases[i + 1].time) {
+                currentPhase = i;
+                break;
+            }
+        }
+        
+        if (currentPhase < phases.length - 1) {
+            const phase1 = phases[currentPhase];
+            const phase2 = phases[currentPhase + 1];
+            const phaseProgress = (progress - phase1.time) / (phase2.time - phase1.time);
+            
+            // Interpolate tint
+            const r1 = (phase1.tint >> 16) & 0xFF;
+            const g1 = (phase1.tint >> 8) & 0xFF;
+            const b1 = phase1.tint & 0xFF;
+            const r2 = (phase2.tint >> 16) & 0xFF;
+            const g2 = (phase2.tint >> 8) & 0xFF;
+            const b2 = phase2.tint & 0xFF;
+            
+            const r = Math.floor(r1 + (r2 - r1) * phaseProgress);
+            const g = Math.floor(g1 + (g2 - g1) * phaseProgress);
+            const b = Math.floor(b1 + (b2 - b1) * phaseProgress);
+            attackerSprite.unitText.tint = (r << 16) | (g << 8) | b;
+            
+            // Interpolate position
+            attackerSprite.x = phase1.x + (phase2.x - phase1.x) * phaseProgress;
+            attackerSprite.y = phase1.y + (phase2.y - phase1.y) * phaseProgress;
+        }
+        
+        requestAnimationFrame(animate);
+    };
+    
+    animate();
+    
+    // Animate particles
+    await animateAttackParticles(attackParticles, attackDuration);
+    
+    // Create hit particles at defender position
+    const hitParticles = createAttackParticles(defenderX, defenderY, 0xFF0000, isCritical);
+    await animateAttackParticles(hitParticles, 300);
+    
+    // Flash defender red briefly
+    if (defenderSprite.unitText) {
+        const defenderOriginalTint = defenderSprite.unitText.tint;
+        defenderSprite.unitText.tint = 0xFF0000;
+        setTimeout(() => {
+            if (defenderSprite.unitText && !defenderSprite.isAnimating) {
+                defenderSprite.unitText.tint = defenderOriginalTint;
+            }
+        }, 150);
     }
 }
 
@@ -637,22 +962,35 @@ function renderPathPreviewPixi(path) {
     }
     
     pathPreviewGraphics = new PIXI.Graphics();
-    pathPreviewGraphics.zIndex = 15;
+    pathPreviewGraphics.zIndex = 25; // Above units (20) and ranges (10), below hover effects (100)
     
     // Draw lines connecting path
-    pathPreviewGraphics.moveTo(path[0].x * TILE_SIZE + TILE_SIZE / 2, path[0].y * TILE_SIZE + TILE_SIZE / 2);
+    // Path coordinates are in world space, so we use world coordinates directly
+    const startX = path[0].x * TILE_SIZE + TILE_SIZE / 2;
+    const startY = path[0].y * TILE_SIZE + TILE_SIZE / 2;
+    pathPreviewGraphics.moveTo(startX, startY);
+    
     for (let i = 1; i < path.length; i++) {
-        pathPreviewGraphics.lineTo(path[i].x * TILE_SIZE + TILE_SIZE / 2, path[i].y * TILE_SIZE + TILE_SIZE / 2);
+        const x = path[i].x * TILE_SIZE + TILE_SIZE / 2;
+        const y = path[i].y * TILE_SIZE + TILE_SIZE / 2;
+        pathPreviewGraphics.lineTo(x, y);
     }
     pathPreviewGraphics.stroke({ color: 0x3B82F6, width: 3, alpha: 0.9 });
     
     // Draw circle at destination
     const endPoint = path[path.length - 1];
-    pathPreviewGraphics.circle(endPoint.x * TILE_SIZE + TILE_SIZE / 2, endPoint.y * TILE_SIZE + TILE_SIZE / 2, 8);
+    const circleX = endPoint.x * TILE_SIZE + TILE_SIZE / 2;
+    const circleY = endPoint.y * TILE_SIZE + TILE_SIZE / 2;
+    pathPreviewGraphics.circle(circleX, circleY, 8);
     pathPreviewGraphics.fill({ color: 0x3B82F6, alpha: 0.8 });
     pathPreviewGraphics.stroke({ color: 0xFFFFFF, width: 2, alpha: 0.9 });
     
+    // Ensure overlay container exists and is visible
+    if (!overlayContainer) {
+        initializeOverlayContainer();
+    }
     overlayContainer.addChild(pathPreviewGraphics);
+    pathPreviewGraphics.visible = true;
 }
 
 // Clear path preview

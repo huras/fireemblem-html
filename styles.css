@@ -63,6 +63,18 @@ body {
     border-color: rgba(239, 68, 68, 0.6);
 }
 
+.zoom-indicator {
+    font-size: 14px;
+    font-weight: 600;
+    padding: 6px 12px;
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 15px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    color: rgba(255, 255, 255, 0.9);
+    min-width: 50px;
+    text-align: center;
+}
+
 /* Main Game Area */
 .main-game-area {
     flex: 1;
@@ -750,6 +762,18 @@ body {
     width: 100%;
     padding: 12px;
     font-size: 16px;
+}
+
+.btn-cancel {
+    margin-top: 8px;
+    border: 2px solid rgba(239, 68, 68, 0.6);
+    background: rgba(239, 68, 68, 0.2);
+    color: rgba(255, 255, 255, 0.9);
+}
+
+.btn-cancel:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.4);
+    border-color: rgba(239, 68, 68, 0.8);
 }
 
 /* Buttons */
