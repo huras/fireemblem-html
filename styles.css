@@ -82,12 +82,12 @@ body {
 }
 
 .map-grid {
-    display: grid;
-    grid-template-columns: repeat(30, 36px);
-    grid-template-rows: repeat(20, 36px);
-    gap: 0;
-    padding: 20px;
+    position: relative;
+    width: 100%;
+    height: 100%;
     background: rgba(0, 0, 0, 0.3);
+    transform-origin: 0 0;
+    will-change: transform;
 }
 
 /* Map Tiles */
@@ -95,9 +95,10 @@ body {
     width: 36px;
     height: 36px;
     border: none;
-    position: relative;
+    position: absolute;
     cursor: pointer;
     transition: all 0.2s ease;
+    box-sizing: border-box;
     /* Ensure tile can receive clicks */
     z-index: 1;
 }

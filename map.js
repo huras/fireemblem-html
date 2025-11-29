@@ -1,7 +1,8 @@
-// Map system for 30x20 grid tactical map
+// Infinite procedural map system with chunk-based storage
 
-const MAP_WIDTH = 30;
-const MAP_HEIGHT = 20;
+const CHUNK_SIZE = 16; // 16x16 tiles per chunk
+const MAX_LOADED_CHUNKS = 100; // Maximum chunks to keep in memory
+const CHUNK_UNLOAD_DISTANCE = 3; // Unload chunks beyond this distance from viewport
 
 const TERRAIN_TYPES = {
     PLAINS: 'plains',
@@ -50,9 +51,14 @@ const TERRAIN_DATA = {
     }
 };
 
-// Map data structure
-let gameMap = [];
+// Chunk-based map storage
+// Key format: "chunkX,chunkY" (e.g., "0,0", "1,-1")
+let chunkMap = new Map();
 let mapContainer = null;
+
+// Global seed for procedural generation (deterministic)
+const MAP_SEED_X = 1234.567;
+const MAP_SEED_Y = 9876.543;
 
 // Noise-based terrain generation system
 // Simple hash-based noise function (efficient and deterministic)
@@ -127,7 +133,7 @@ const TERRAIN_GENERATION_CONFIG = {
         {
             type: TERRAIN_TYPES.WATER,
             min: 0.0,
-            max: 0.35,      // Low areas = water (lakes)
+            max: 0.15,      // Low areas = water (lakes)
             priority: 1     // Higher priority = checked first
         },
         {
@@ -167,16 +173,67 @@ const TERRAIN_GENERATION_CONFIG = {
     defaultTerrain: TERRAIN_TYPES.PLAINS
 };
 
-// Initialize empty map
-function initializeMap() {
-    gameMap = [];
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-        gameMap[y] = [];
-        for (let x = 0; x < MAP_WIDTH; x++) {
-            gameMap[y][x] = {
-                x: x,
-                y: y,
-                terrain: TERRAIN_TYPES.PLAINS,
+// Get chunk coordinates from world coordinates
+function getChunkCoords(worldX, worldY) {
+    const chunkX = Math.floor(worldX / CHUNK_SIZE);
+    const chunkY = Math.floor(worldY / CHUNK_SIZE);
+    return { chunkX, chunkY };
+}
+
+// Get local tile coordinates within a chunk
+function getLocalCoords(worldX, worldY) {
+    const localX = ((worldX % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const localY = ((worldY % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    return { localX, localY };
+}
+
+// Get chunk key string
+function getChunkKey(chunkX, chunkY) {
+    return `${chunkX},${chunkY}`;
+}
+
+// Generate a chunk at the given chunk coordinates
+function generateChunk(chunkX, chunkY) {
+    const chunkKey = getChunkKey(chunkX, chunkY);
+    
+    // Check if chunk already exists
+    if (chunkMap.has(chunkKey)) {
+        return chunkMap.get(chunkKey);
+    }
+    
+    // Create new chunk
+    const chunk = {
+        chunkX,
+        chunkY,
+        tiles: [],
+        generated: true,
+        lastAccessed: Date.now()
+    };
+    
+    // Generate tiles for this chunk
+    for (let localY = 0; localY < CHUNK_SIZE; localY++) {
+        chunk.tiles[localY] = [];
+        for (let localX = 0; localX < CHUNK_SIZE; localX++) {
+            // Convert to world coordinates
+            const worldX = chunkX * CHUNK_SIZE + localX;
+            const worldY = chunkY * CHUNK_SIZE + localY;
+            
+            // Calculate noise value for this position
+            const noiseValue = fbm(
+                worldX + MAP_SEED_X,
+                worldY + MAP_SEED_Y,
+                TERRAIN_GENERATION_CONFIG.noiseOctaves,
+                TERRAIN_GENERATION_CONFIG.noiseScale,
+                1.0
+            );
+            
+            // Determine terrain type from noise value
+            const terrain = getTerrainFromNoise(noiseValue);
+            
+            chunk.tiles[localY][localX] = {
+                worldX: worldX,
+                worldY: worldY,
+                terrain: terrain,
                 unit: null,
                 movementOverlay: false,
                 rangeOverlay: false,
@@ -188,6 +245,85 @@ function initializeMap() {
             };
         }
     }
+    
+    // Store chunk
+    chunkMap.set(chunkKey, chunk);
+    
+    return chunk;
+}
+
+// Get or generate a chunk
+function getChunk(chunkX, chunkY) {
+    const chunkKey = getChunkKey(chunkX, chunkY);
+    
+    if (chunkMap.has(chunkKey)) {
+        const chunk = chunkMap.get(chunkKey);
+        chunk.lastAccessed = Date.now(); // Update access time
+        return chunk;
+    }
+    
+    return generateChunk(chunkX, chunkY);
+}
+
+// Unload chunks that are too far from the viewport
+function unloadDistantChunks(viewportChunkX, viewportChunkY, viewportChunkWidth, viewportChunkHeight) {
+    const chunksToKeep = new Set();
+    
+    // Mark chunks within viewport + buffer as keepers
+    const buffer = CHUNK_UNLOAD_DISTANCE;
+    for (let cy = viewportChunkY - buffer; cy <= viewportChunkY + viewportChunkHeight + buffer; cy++) {
+        for (let cx = viewportChunkX - buffer; cx <= viewportChunkX + viewportChunkWidth + buffer; cx++) {
+            chunksToKeep.add(getChunkKey(cx, cy));
+        }
+    }
+    
+    // Unload chunks not in the keep set
+    const chunksToUnload = [];
+    for (const [key, chunk] of chunkMap.entries()) {
+        if (!chunksToKeep.has(key)) {
+            chunksToUnload.push(key);
+        }
+    }
+    
+    // Also enforce max loaded chunks limit
+    if (chunkMap.size > MAX_LOADED_CHUNKS) {
+        // Sort chunks by last accessed time and unload oldest
+        const sortedChunks = Array.from(chunkMap.entries())
+            .sort((a, b) => a[1].lastAccessed - b[1].lastAccessed);
+        
+        const toRemove = sortedChunks.slice(0, chunkMap.size - MAX_LOADED_CHUNKS);
+        toRemove.forEach(([key]) => {
+            if (!chunksToKeep.has(key)) {
+                chunksToUnload.push(key);
+            }
+        });
+    }
+    
+    // Remove units from tiles before unloading (units are stored separately)
+    chunksToUnload.forEach(key => {
+        const chunk = chunkMap.get(key);
+        if (chunk) {
+            for (let y = 0; y < CHUNK_SIZE; y++) {
+                for (let x = 0; x < CHUNK_SIZE; x++) {
+                    if (chunk.tiles[y][x].unit) {
+                        chunk.tiles[y][x].unit = null; // Units persist in units.js
+                    }
+                }
+            }
+        }
+    });
+    
+    // Actually unload chunks
+    chunksToUnload.forEach(key => chunkMap.delete(key));
+    
+    if (chunksToUnload.length > 0) {
+        console.log(`[MEMORY] Unloaded ${chunksToUnload.length} chunks`);
+    }
+}
+
+// Initialize empty map (no longer needed, but kept for compatibility)
+function initializeMap() {
+    chunkMap.clear();
 }
 
 // Generate terrain type based on noise value
@@ -206,53 +342,49 @@ function getTerrainFromNoise(noiseValue) {
     return TERRAIN_GENERATION_CONFIG.defaultTerrain;
 }
 
-// Generate a default map with noise-based terrain
+// Generate initial map area (chunks will be generated on-demand)
 function generateDefaultMap() {
     initializeMap();
     
-    // Random seed offset for map variation
-    const seedX = Math.random() * 1000;
-    const seedY = Math.random() * 1000;
-    
-    // Generate terrain using noise
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-        for (let x = 0; x < MAP_WIDTH; x++) {
-            // Calculate noise value for this position
-            const noiseValue = fbm(
-                x + seedX,
-                y + seedY,
-                TERRAIN_GENERATION_CONFIG.noiseOctaves,
-                TERRAIN_GENERATION_CONFIG.noiseScale,
-                1.0
-            );
-            
-            // Determine terrain type from noise value
-            const terrain = getTerrainFromNoise(noiseValue);
-            gameMap[y][x].terrain = terrain;
+    // Generate initial chunks around origin (0,0)
+    // This ensures the starting area is loaded
+    for (let cy = -1; cy <= 1; cy++) {
+        for (let cx = -1; cx <= 1; cx++) {
+            generateChunk(cx, cy);
         }
     }
     
-    // Add a few forts (on passable terrain)
+    // Add a few forts at specific world coordinates
     addFort(5, 5);
     addFort(25, 15);
 }
 
-// Add fort at position
-function addFort(x, y) {
-    if (isValidTile(x, y)) {
-        gameMap[y][x].terrain = TERRAIN_TYPES.FORT;
+// Add fort at world position
+function addFort(worldX, worldY) {
+    const tile = getTile(worldX, worldY);
+    if (tile) {
+        tile.terrain = TERRAIN_TYPES.FORT;
     }
 }
 
-// Get tile at coordinates
-function getTile(x, y) {
-    if (!isValidTile(x, y)) return null;
-    return gameMap[y][x];
+// Get tile at world coordinates (loads chunk if needed)
+function getTile(worldX, worldY) {
+    const { chunkX, chunkY } = getChunkCoords(worldX, worldY);
+    const { localX, localY } = getLocalCoords(worldX, worldY);
+    
+    const chunk = getChunk(chunkX, chunkY);
+    if (!chunk || !chunk.tiles[localY] || !chunk.tiles[localY][localX]) {
+        return null;
+    }
+    
+    return chunk.tiles[localY][localX];
 }
 
-// Check if coordinates are valid
-function isValidTile(x, y) {
-    return x >= 0 && x < MAP_WIDTH && y >= 0 && y < MAP_HEIGHT;
+// Check if coordinates are valid (always true for infinite map, but we check if chunk exists)
+function isValidTile(worldX, worldY) {
+    // For infinite map, all coordinates are technically valid
+    // We just need to ensure the chunk can be generated
+    return true;
 }
 
 // Get terrain data
@@ -261,8 +393,8 @@ function getTerrainData(terrainType) {
 }
 
 // Check if tile is passable
-function isTilePassable(x, y, ignoreUnits = false) {
-    const tile = getTile(x, y);
+function isTilePassable(worldX, worldY, ignoreUnits = false) {
+    const tile = getTile(worldX, worldY);
     if (!tile) return false;
     
     const terrain = getTerrainData(tile.terrain);
@@ -274,8 +406,8 @@ function isTilePassable(x, y, ignoreUnits = false) {
 }
 
 // Set unit on tile
-function setUnitOnTile(x, y, unit) {
-    const tile = getTile(x, y);
+function setUnitOnTile(worldX, worldY, unit) {
+    const tile = getTile(worldX, worldY);
     if (!tile) return false;
     
     tile.unit = unit;
@@ -283,8 +415,8 @@ function setUnitOnTile(x, y, unit) {
 }
 
 // Remove unit from tile
-function removeUnitFromTile(x, y) {
-    const tile = getTile(x, y);
+function removeUnitFromTile(worldX, worldY) {
+    const tile = getTile(worldX, worldY);
     if (!tile) return false;
     
     tile.unit = null;
@@ -292,16 +424,16 @@ function removeUnitFromTile(x, y) {
 }
 
 // Get movement cost for tile
-function getMovementCost(x, y) {
-    const tile = getTile(x, y);
+function getMovementCost(worldX, worldY) {
+    const tile = getTile(worldX, worldY);
     if (!tile) return 999;
     
     return getTerrainData(tile.terrain).movementCost;
 }
 
 // Get defensive bonus for tile
-function getDefensiveBonus(x, y) {
-    const tile = getTile(x, y);
+function getDefensiveBonus(worldX, worldY) {
+    const tile = getTile(worldX, worldY);
     if (!tile) return 0;
     
     return getTerrainData(tile.terrain).defensiveBonus;
@@ -313,21 +445,27 @@ function clearOverlays() {
     const preserveEnemyRanges = typeof selectedEnemyForRanges !== 'undefined' && selectedEnemyForRanges !== null;
     const preserveGlobalEnemyRanges = typeof globalEnemyRangesActive !== 'undefined' && globalEnemyRangesActive === true;
     
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-        for (let x = 0; x < MAP_WIDTH; x++) {
-            gameMap[y][x].movementOverlay = false;
-            gameMap[y][x].rangeOverlay = false;
-            // Don't clear enemyRangeOverlay if an enemy is selected for range display
-            if (!preserveEnemyRanges) {
-                gameMap[y][x].enemyRangeOverlay = false;
+    // Clear overlays from all loaded chunks
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.movementOverlay = false;
+                    tile.rangeOverlay = false;
+                    // Don't clear enemyRangeOverlay if an enemy is selected for range display
+                    if (!preserveEnemyRanges) {
+                        tile.enemyRangeOverlay = false;
+                    }
+                    // Don't clear globalEnemyRangeOverlay if toggle is active
+                    if (!preserveGlobalEnemyRanges) {
+                        tile.globalEnemyRangeOverlay = false;
+                    }
+                    tile.hovered = false;
+                    tile.selected = false;
+                    tile.pathPreview = false;
+                }
             }
-            // Don't clear globalEnemyRangeOverlay if toggle is active
-            if (!preserveGlobalEnemyRanges) {
-                gameMap[y][x].globalEnemyRangeOverlay = false;
-            }
-            gameMap[y][x].hovered = false;
-            gameMap[y][x].selected = false;
-            gameMap[y][x].pathPreview = false;
         }
     }
     
@@ -344,42 +482,62 @@ function clearOverlays() {
 
 // Clear enemy range overlay
 function clearEnemyRangeOverlay() {
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-        for (let x = 0; x < MAP_WIDTH; x++) {
-            gameMap[y][x].enemyRangeOverlay = false;
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.enemyRangeOverlay = false;
+                }
+            }
         }
     }
 }
 
 // Clear global enemy range overlay (pink)
 function clearGlobalEnemyRangeOverlay() {
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-        for (let x = 0; x < MAP_WIDTH; x++) {
-            gameMap[y][x].globalEnemyRangeOverlay = false;
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.globalEnemyRangeOverlay = false;
+                }
+            }
         }
     }
 }
 
 // Clear movement overlay
 function clearMovementOverlay() {
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-        for (let x = 0; x < MAP_WIDTH; x++) {
-            gameMap[y][x].movementOverlay = false;
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.movementOverlay = false;
+                }
+            }
         }
     }
 }
 
 // Clear range overlay
 function clearRangeOverlay() {
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-        for (let x = 0; x < MAP_WIDTH; x++) {
-            gameMap[y][x].rangeOverlay = false;
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.rangeOverlay = false;
+                }
+            }
         }
     }
 }
 
 // Get adjacent tiles
-function getAdjacentTiles(x, y) {
+function getAdjacentTiles(worldX, worldY) {
     const adjacent = [];
     const directions = [
         { x: 0, y: -1 }, // North
@@ -389,10 +547,11 @@ function getAdjacentTiles(x, y) {
     ];
     
     for (const dir of directions) {
-        const newX = x + dir.x;
-        const newY = y + dir.y;
-        if (isValidTile(newX, newY)) {
-            adjacent.push(getTile(newX, newY));
+        const newX = worldX + dir.x;
+        const newY = worldY + dir.y;
+        const tile = getTile(newX, newY);
+        if (tile) {
+            adjacent.push(tile);
         }
     }
     
@@ -407,8 +566,7 @@ function getDistance(x1, y1, x2, y2) {
 // Export for use in other modules
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-        MAP_WIDTH,
-        MAP_HEIGHT,
+        CHUNK_SIZE,
         TERRAIN_TYPES,
         TERRAIN_DATA,
         initializeMap,
@@ -425,6 +583,11 @@ if (typeof module !== 'undefined' && module.exports) {
         clearRangeOverlay,
         getAdjacentTiles,
         getDistance,
-        gameMap
+        getChunkCoords,
+        getLocalCoords,
+        getChunk,
+        generateChunk,
+        unloadDistantChunks,
+        chunkMap
     };
 }

@@ -1,0 +1,742 @@
+// PixiJS Renderer for Map System
+
+// Make pixiApp globally accessible
+window.pixiApp = null;
+let pixiMapContainer = null; // PixiJS Container for the map (renamed to avoid conflict with map.js)
+let terrainTextures = {}; // Cached terrain textures
+let spritePool = []; // Pool of reusable sprites
+let activeSprites = new Map(); // Map of world coordinates to sprites
+let overlayGraphics = new Map(); // Map of overlay types to Graphics objects
+let unitSprites = new Map(); // Map of units to their sprites
+
+// Initialize PixiJS Application
+async function initializePixiJS() {
+    const mapContainerElement = document.querySelector('.map-container');
+    if (!mapContainerElement) {
+        console.error('Map container not found');
+        return;
+    }
+
+    // Create PixiJS Application
+    // PIXI should be available globally from CDN
+    if (typeof PIXI === 'undefined') {
+        console.error('PixiJS not loaded. Please include PixiJS library.');
+        return;
+    }
+    
+    window.pixiApp = new PIXI.Application();
+    pixiApp = window.pixiApp; // Also set local reference for convenience
+    
+    await pixiApp.init({
+        width: mapContainerElement.clientWidth,
+        height: mapContainerElement.clientHeight,
+        backgroundColor: 0x2d5016,
+        antialias: false,
+        resolution: window.devicePixelRatio || 1,
+        autoDensity: true,
+        resizeTo: mapContainerElement
+    });
+
+    // Replace mapGrid div with PixiJS canvas
+    const mapGrid = document.getElementById('mapGrid');
+    if (mapGrid) {
+        mapGrid.style.display = 'none'; // Hide DOM grid
+    }
+    
+    // Add PixiJS canvas to map container
+    mapContainerElement.appendChild(pixiApp.canvas);
+    pixiApp.canvas.style.width = '100%';
+    pixiApp.canvas.style.height = '100%';
+
+    // Create main container for the map
+    pixiMapContainer = new PIXI.Container();
+    pixiMapContainer.sortableChildren = true; // Enable zIndex sorting
+    pixiApp.stage.addChild(pixiMapContainer);
+
+    // Initialize overlay and unit containers
+    initializeOverlayContainer();
+    initializeUnitContainer();
+
+    // Load terrain textures
+    await loadTerrainTextures();
+
+    console.log('PixiJS initialized');
+}
+
+// Load terrain textures from spritesheet
+async function loadTerrainTextures() {
+    try {
+        const texture = await PIXI.Assets.load('map-tileset.png');
+        
+        // In PixiJS v8, Assets.load returns a Texture
+        // The texture has a 'source' property which is the TextureSource
+        // We need to create new Texture instances with frame rectangles
+        const source = texture.source;
+        
+        if (!source) {
+            console.error('Failed to get source from loaded texture', texture);
+            createFallbackTextures();
+            return;
+        }
+        
+        // Create individual textures for each terrain type
+        // Based on the spritesheet: 5 sprites of 16px each = 80px total width
+        // Each tile is 16x16 pixels, arranged horizontally
+        // Use Texture constructor with source and frame rectangle
+        terrainTextures = {
+            [TERRAIN_TYPES.PLAINS]: new PIXI.Texture({
+                source: source,
+                frame: new PIXI.Rectangle(0, 0, 16, 16)
+            }),
+            [TERRAIN_TYPES.FOREST]: new PIXI.Texture({
+                source: source,
+                frame: new PIXI.Rectangle(16, 0, 16, 16)
+            }),
+            [TERRAIN_TYPES.MOUNTAIN]: new PIXI.Texture({
+                source: source,
+                frame: new PIXI.Rectangle(32, 0, 16, 16)
+            }),
+            [TERRAIN_TYPES.WATER]: new PIXI.Texture({
+                source: source,
+                frame: new PIXI.Rectangle(48, 0, 16, 16)
+            }),
+            [TERRAIN_TYPES.FORT]: new PIXI.Texture({
+                source: source,
+                frame: new PIXI.Rectangle(64, 0, 16, 16)
+            })
+        };
+
+        console.log('Terrain textures loaded');
+    } catch (error) {
+        console.error('Failed to load terrain textures:', error);
+        // Fallback: create colored rectangles as textures
+        createFallbackTextures();
+    }
+}
+
+// Create fallback textures if spritesheet fails to load
+function createFallbackTextures() {
+    if (typeof PIXI === 'undefined' || !window.pixiApp) return;
+    
+    const graphics = new PIXI.Graphics();
+    const colors = {
+        [TERRAIN_TYPES.PLAINS]: 0x90EE90,
+        [TERRAIN_TYPES.FOREST]: 0x228B22,
+        [TERRAIN_TYPES.MOUNTAIN]: 0x8B7355,
+        [TERRAIN_TYPES.WATER]: 0x4169E1,
+        [TERRAIN_TYPES.FORT]: 0xD2691E
+    };
+
+    for (const [terrainType, color] of Object.entries(colors)) {
+        graphics.clear();
+        graphics.rect(0, 0, 16, 16);
+        graphics.fill(color);
+        terrainTextures[terrainType] = window.pixiApp.renderer.generateTexture(graphics);
+    }
+}
+
+// Get or create a sprite from pool
+function getSpriteFromPool() {
+    if (spritePool.length > 0) {
+        const sprite = spritePool.pop();
+        // Re-initialize sprite properties
+        sprite.visible = true;
+        sprite.eventMode = 'static';
+        sprite.cursor = 'pointer';
+        sprite.alpha = 1;
+        sprite.tint = 0xFFFFFF;
+         // Re-add hover border if it was removed (will be positioned when sprite is used)
+         if (!sprite.hoverBorder) {
+             if (!overlayContainer) {
+                 initializeOverlayContainer();
+             }
+             
+             const hoverBorder = new PIXI.Graphics();
+             // Position will be set when sprite is used
+             hoverBorder.x = 0;
+             hoverBorder.y = 0;
+             
+             // Draw border as individual lines to ensure all sides are visible
+             const strokeWidth = 2;
+             const halfStroke = strokeWidth / 2;
+             // Top line
+             hoverBorder.moveTo(0, halfStroke);
+             hoverBorder.lineTo(TILE_SIZE, halfStroke);
+             // Right line
+             hoverBorder.moveTo(TILE_SIZE - halfStroke, 0);
+             hoverBorder.lineTo(TILE_SIZE - halfStroke, TILE_SIZE);
+             // Bottom line
+             hoverBorder.moveTo(0, TILE_SIZE - halfStroke);
+             hoverBorder.lineTo(TILE_SIZE, TILE_SIZE - halfStroke);
+             // Left line
+             hoverBorder.moveTo(halfStroke, 0);
+             hoverBorder.lineTo(halfStroke, TILE_SIZE);
+             hoverBorder.stroke({ color: 0xFFFFFF, width: strokeWidth, alpha: 0.8 });
+             hoverBorder.visible = false;
+             hoverBorder.zIndex = 100;
+             sprite.hoverBorder = hoverBorder;
+             overlayContainer.addChild(hoverBorder);
+         } else {
+             sprite.hoverBorder.visible = false;
+         }
+        return sprite;
+    }
+    return new PIXI.Sprite();
+}
+
+// Return sprite to pool
+function returnSpriteToPool(sprite) {
+    sprite.texture = null;
+    sprite.tint = 0xFFFFFF;
+    sprite.alpha = 1;
+    sprite.visible = false;
+    sprite.eventMode = 'none';
+    sprite.removeAllListeners();
+    
+    // Hide and remove hover border if it exists
+    if (sprite.hoverBorder) {
+        sprite.hoverBorder.visible = false;
+        if (sprite.hoverBorder.parent) {
+            sprite.hoverBorder.parent.removeChild(sprite.hoverBorder);
+        }
+        sprite.hoverBorder.destroy();
+        sprite.hoverBorder = null;
+    }
+    
+    // Clear world coordinates
+    sprite.worldX = undefined;
+    sprite.worldY = undefined;
+    
+    if (sprite.parent) {
+        sprite.parent.removeChild(sprite);
+    }
+    spritePool.push(sprite);
+}
+
+// Create or update sprite for a tile
+function createTileSprite(worldX, worldY, terrain) {
+    const key = `${worldX},${worldY}`;
+    
+    // Check if sprite already exists
+    if (activeSprites.has(key)) {
+        const sprite = activeSprites.get(key);
+        // Update texture if terrain changed
+        const texture = terrainTextures[terrain];
+        if (texture && sprite.texture !== texture) {
+            sprite.texture = texture;
+        }
+        // Ensure hover border exists and is hidden
+        if (!sprite.hoverBorder) {
+            if (!overlayContainer) {
+                initializeOverlayContainer();
+            }
+            
+            const hoverBorder = new PIXI.Graphics();
+            // Position relative to tile position
+            hoverBorder.x = worldX * TILE_SIZE;
+            hoverBorder.y = worldY * TILE_SIZE;
+            
+            // Draw border as individual lines to ensure all sides are visible
+            const strokeWidth = 2;
+            const halfStroke = strokeWidth / 2;
+            // Top line
+            hoverBorder.moveTo(0, halfStroke);
+            hoverBorder.lineTo(TILE_SIZE, halfStroke);
+            // Right line
+            hoverBorder.moveTo(TILE_SIZE - halfStroke, 0);
+            hoverBorder.lineTo(TILE_SIZE - halfStroke, TILE_SIZE);
+            // Bottom line
+            hoverBorder.moveTo(0, TILE_SIZE - halfStroke);
+            hoverBorder.lineTo(TILE_SIZE, TILE_SIZE - halfStroke);
+            // Left line
+            hoverBorder.moveTo(halfStroke, 0);
+            hoverBorder.lineTo(halfStroke, TILE_SIZE);
+            hoverBorder.stroke({ color: 0xFFFFFF, width: strokeWidth, alpha: 0.8 });
+            hoverBorder.visible = false;
+            hoverBorder.zIndex = 100;
+            sprite.hoverBorder = hoverBorder;
+            overlayContainer.addChild(hoverBorder);
+            
+            // Remove any existing handlers to prevent duplicates
+            sprite.off('pointerenter');
+            sprite.off('pointerleave');
+            
+            // Add event handlers
+            sprite.on('pointerenter', (event) => {
+                if (sprite.hoverBorder) {
+                    sprite.hoverBorder.visible = true;
+                }
+                const tile = getTile(sprite.worldX, sprite.worldY);
+                if (tile) {
+                    showTileTooltipPixi(event, tile, sprite.worldX, sprite.worldY);
+                }
+            });
+            
+            sprite.on('pointerleave', () => {
+                if (sprite.hoverBorder) {
+                    sprite.hoverBorder.visible = false;
+                }
+                hideTileTooltip();
+            });
+        } else {
+            // Update position in case tile moved
+            sprite.hoverBorder.x = worldX * TILE_SIZE;
+            sprite.hoverBorder.y = worldY * TILE_SIZE;
+            // Always ensure hover border is hidden when sprite is updated
+            sprite.hoverBorder.visible = false;
+        }
+        // Update world coordinates in case they changed
+        sprite.worldX = worldX;
+        sprite.worldY = worldY;
+        return sprite;
+    }
+
+    // Get sprite from pool or create new
+    const sprite = getSpriteFromPool();
+    const texture = terrainTextures[terrain];
+    
+    if (!texture) {
+        console.warn(`No texture for terrain: ${terrain}`);
+        return null;
+    }
+
+    sprite.texture = texture;
+    sprite.x = worldX * TILE_SIZE;
+    sprite.y = worldY * TILE_SIZE;
+    sprite.width = TILE_SIZE;
+    sprite.height = TILE_SIZE;
+    sprite.eventMode = 'static';
+    sprite.cursor = 'pointer';
+    sprite.visible = true;
+    sprite.sortableChildren = true; // Enable zIndex for children
+
+    // Store world coordinates in sprite for event handling
+    sprite.worldX = worldX;
+    sprite.worldY = worldY;
+    
+    // Create hover border graphics if it doesn't exist (initially hidden)
+    // Add to overlay container instead of sprite to avoid clipping issues
+    if (!sprite.hoverBorder) {
+        if (!overlayContainer) {
+            initializeOverlayContainer();
+        }
+        
+        const hoverBorder = new PIXI.Graphics();
+        // Position relative to tile position
+        hoverBorder.x = worldX * TILE_SIZE;
+        hoverBorder.y = worldY * TILE_SIZE;
+        
+        // Draw border as individual lines to ensure all sides are visible
+        const strokeWidth = 2;
+        const halfStroke = strokeWidth / 2;
+        // Top line
+        hoverBorder.moveTo(0, halfStroke);
+        hoverBorder.lineTo(TILE_SIZE, halfStroke);
+        // Right line
+        hoverBorder.moveTo(TILE_SIZE - halfStroke, 0);
+        hoverBorder.lineTo(TILE_SIZE - halfStroke, TILE_SIZE);
+        // Bottom line
+        hoverBorder.moveTo(0, TILE_SIZE - halfStroke);
+        hoverBorder.lineTo(TILE_SIZE, TILE_SIZE - halfStroke);
+        // Left line
+        hoverBorder.moveTo(halfStroke, 0);
+        hoverBorder.lineTo(halfStroke, TILE_SIZE);
+        hoverBorder.stroke({ color: 0xFFFFFF, width: strokeWidth, alpha: 0.8 });
+        hoverBorder.visible = false;
+        hoverBorder.zIndex = 100; // Above everything
+        sprite.hoverBorder = hoverBorder;
+        overlayContainer.addChild(hoverBorder);
+    } else {
+        // Update position in case tile moved
+        sprite.hoverBorder.x = worldX * TILE_SIZE;
+        sprite.hoverBorder.y = worldY * TILE_SIZE;
+        // Ensure hover border is hidden when sprite is reused
+        sprite.hoverBorder.visible = false;
+    }
+
+    // Remove any existing event handlers to prevent duplicates
+    sprite.off('pointerenter');
+    sprite.off('pointerleave');
+    
+    // Add hover event handlers
+    sprite.on('pointerenter', (event) => {
+        // Show hover border
+        if (sprite.hoverBorder) {
+            sprite.hoverBorder.visible = true;
+        }
+        
+        // Show tooltip
+        const tile = getTile(sprite.worldX, sprite.worldY);
+        if (tile) {
+            showTileTooltipPixi(event, tile, sprite.worldX, sprite.worldY);
+        }
+    });
+    
+    sprite.on('pointerleave', () => {
+        // Hide hover border
+        if (sprite.hoverBorder) {
+            sprite.hoverBorder.visible = false;
+        }
+        
+        // Hide tooltip
+        hideTileTooltip();
+    });
+
+    // Add to container and active sprites map
+    pixiMapContainer.addChild(sprite);
+    activeSprites.set(key, sprite);
+
+    return sprite;
+}
+
+// Remove sprite for a tile
+function removeTileSprite(worldX, worldY) {
+    const key = `${worldX},${worldY}`;
+    const sprite = activeSprites.get(key);
+    if (sprite) {
+        activeSprites.delete(key);
+        returnSpriteToPool(sprite);
+    }
+}
+
+// Update camera transform
+function updateCameraTransform() {
+    const pixiApp = window.pixiApp;
+    if (!pixiMapContainer || !pixiApp) return;
+
+    const mapContainerElement = document.querySelector('.map-container');
+    if (!mapContainerElement) return;
+
+    const containerRect = mapContainerElement.getBoundingClientRect();
+    const centerX = containerRect.width / 2;
+    const centerY = containerRect.height / 2;
+
+    // Apply camera transform
+    pixiMapContainer.x = centerX - camera.x * TILE_SIZE * camera.zoom;
+    pixiMapContainer.y = centerY - camera.y * TILE_SIZE * camera.zoom;
+    pixiMapContainer.scale.set(camera.zoom);
+}
+
+// Clear all tile sprites
+function clearAllTileSprites() {
+    for (const [key, sprite] of activeSprites.entries()) {
+        returnSpriteToPool(sprite);
+    }
+    activeSprites.clear();
+}
+
+// Get sprite at world coordinates
+function getSpriteAt(worldX, worldY) {
+    const key = `${worldX},${worldY}`;
+    return activeSprites.get(key);
+}
+
+// Overlay Graphics management
+let overlayContainer = null;
+let overlayGraphicsMap = new Map(); // Map of "worldX,worldY,type" to Graphics
+
+// Initialize overlay container
+function initializeOverlayContainer() {
+    if (!pixiMapContainer) return;
+    
+    overlayContainer = new PIXI.Container();
+    overlayContainer.zIndex = 10; // Above tiles
+    overlayContainer.sortableChildren = true; // Enable zIndex sorting for hover borders
+    pixiMapContainer.addChild(overlayContainer);
+}
+
+// Create or get overlay graphics for a tile
+function getOverlayGraphics(worldX, worldY, overlayType) {
+    const key = `${worldX},${worldY},${overlayType}`;
+    
+    if (overlayGraphicsMap.has(key)) {
+        return overlayGraphicsMap.get(key);
+    }
+    
+    const graphics = new PIXI.Graphics();
+    graphics.x = worldX * TILE_SIZE;
+    graphics.y = worldY * TILE_SIZE;
+    graphics.zIndex = 10;
+    
+    overlayContainer.addChild(graphics);
+    overlayGraphicsMap.set(key, graphics);
+    
+    return graphics;
+}
+
+// Clear all overlays
+function clearAllOverlays() {
+    for (const graphics of overlayGraphicsMap.values()) {
+        graphics.clear();
+        graphics.destroy();
+    }
+    overlayGraphicsMap.clear();
+}
+
+// Render overlay for a tile
+function renderTileOverlay(worldX, worldY, tile) {
+    const key = `${worldX},${worldY}`;
+    
+    // Remove existing overlays for this tile
+    ['movement', 'range', 'enemyRange', 'globalEnemyRange'].forEach(type => {
+        const overlayKey = `${key},${type}`;
+        if (overlayGraphicsMap.has(overlayKey)) {
+            const graphics = overlayGraphicsMap.get(overlayKey);
+            graphics.clear();
+            graphics.visible = false;
+        }
+    });
+    
+    // Draw movement overlay (blue)
+    if (tile.movementOverlay) {
+        const graphics = getOverlayGraphics(worldX, worldY, 'movement');
+        graphics.clear();
+        graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.fill({ color: 0x3B82F6, alpha: 0.4 });
+        graphics.stroke({ color: 0x3B82F6, width: 2, alpha: 0.6 });
+        graphics.visible = true;
+    }
+    
+    // Draw range overlay (red)
+    if (tile.rangeOverlay) {
+        const graphics = getOverlayGraphics(worldX, worldY, 'range');
+        graphics.clear();
+        graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.fill({ color: 0xEF4444, alpha: 0.4 });
+        graphics.stroke({ color: 0xEF4444, width: 2, alpha: 0.6 });
+        graphics.visible = true;
+    }
+    
+    // Draw enemy range overlay (purple)
+    if (tile.enemyRangeOverlay) {
+        const graphics = getOverlayGraphics(worldX, worldY, 'enemyRange');
+        graphics.clear();
+        graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.fill({ color: 0xA855F7, alpha: 0.4 });
+        graphics.stroke({ color: 0xA855F7, width: 2, alpha: 0.6 });
+        graphics.visible = true;
+    }
+    
+    // Draw global enemy range overlay (pink)
+    if (tile.globalEnemyRangeOverlay) {
+        const graphics = getOverlayGraphics(worldX, worldY, 'globalEnemyRange');
+        graphics.clear();
+        graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.fill({ color: 0xEC4899, alpha: 0.4 });
+        graphics.stroke({ color: 0xEC4899, width: 2, alpha: 0.6 });
+        graphics.visible = true;
+    }
+}
+
+// Unit rendering
+let unitContainer = null;
+let unitSpriteMap = new Map(); // Map of unit objects to their sprite containers
+
+// Initialize unit container
+function initializeUnitContainer() {
+    if (!pixiMapContainer) return;
+    
+    unitContainer = new PIXI.Container();
+    unitContainer.zIndex = 20; // Above tiles and overlays
+    pixiMapContainer.addChild(unitContainer);
+}
+
+// Create or update unit sprite
+function createUnitSprite(unit) {
+    if (unitSpriteMap.has(unit)) {
+        return unitSpriteMap.get(unit);
+    }
+    
+    // Create container for unit (sprite + HP bar)
+    const unitSpriteContainer = new PIXI.Container();
+    unitSpriteContainer.x = unit.x * TILE_SIZE;
+    unitSpriteContainer.y = unit.y * TILE_SIZE;
+    
+    // Create unit icon (using Graphics for now, can be replaced with texture)
+    const unitIcon = new PIXI.Graphics();
+    unitIcon.circle(TILE_SIZE / 2, TILE_SIZE / 2, TILE_SIZE / 3);
+    unitIcon.fill(unit.isPlayer ? 0x3B82F6 : 0xEF4444);
+    unitSpriteContainer.addChild(unitIcon);
+    
+    // Create HP bar background
+    const hpBarBg = new PIXI.Graphics();
+    hpBarBg.rect(2, 2, TILE_SIZE - 4, 4);
+    hpBarBg.fill(0x000000);
+    unitSpriteContainer.addChild(hpBarBg);
+    
+    // Create HP bar fill
+    const hpBarFill = new PIXI.Graphics();
+    hpBarFill.rect(2, 2, TILE_SIZE - 4, 4);
+    unitSpriteContainer.addChild(hpBarFill);
+    
+    // Store references
+    unitSpriteContainer.unit = unit;
+    unitSpriteContainer.hpBarFill = hpBarFill;
+    
+    unitContainer.addChild(unitSpriteContainer);
+    unitSpriteMap.set(unit, unitSpriteContainer);
+    
+    updateUnitSprite(unit);
+    
+    return unitSpriteContainer;
+}
+
+// Update unit sprite (position, HP bar, etc.)
+function updateUnitSprite(unit) {
+    const unitSpriteContainer = unitSpriteMap.get(unit);
+    if (!unitSpriteContainer) return;
+    
+    // Update position
+    unitSpriteContainer.x = unit.x * TILE_SIZE;
+    unitSpriteContainer.y = unit.y * TILE_SIZE;
+    
+    // Update HP bar
+    const hpPercent = (unit.currentHP / unit.maxHP) * 100;
+    const hpBarWidth = (TILE_SIZE - 4) * (hpPercent / 100);
+    
+    unitSpriteContainer.hpBarFill.clear();
+    unitSpriteContainer.hpBarFill.rect(2, 2, hpBarWidth, 4);
+    
+    // Color based on HP
+    if (hpPercent <= 30) {
+        unitSpriteContainer.hpBarFill.fill(0xF90808);
+    } else if (hpPercent <= 60) {
+        unitSpriteContainer.hpBarFill.fill(0xFFD93D);
+    } else {
+        unitSpriteContainer.hpBarFill.fill(0x00F932);
+    }
+    
+    // Update opacity if unit has acted
+    unitSpriteContainer.alpha = (unit.moved || unit.acted) ? 0.75 : 1.0;
+}
+
+// Remove unit sprite
+function removeUnitSprite(unit) {
+    const unitSpriteContainer = unitSpriteMap.get(unit);
+    if (unitSpriteContainer) {
+        unitSpriteContainer.destroy();
+        unitSpriteMap.delete(unit);
+    }
+}
+
+// Path preview rendering
+let pathPreviewGraphics = null;
+
+// Render path preview
+function renderPathPreviewPixi(path) {
+    // Clear existing path preview
+    if (pathPreviewGraphics) {
+        pathPreviewGraphics.destroy();
+        pathPreviewGraphics = null;
+    }
+    
+    if (!path || path.length < 2) return;
+    
+    if (!overlayContainer) {
+        initializeOverlayContainer();
+    }
+    
+    pathPreviewGraphics = new PIXI.Graphics();
+    pathPreviewGraphics.zIndex = 15;
+    
+    // Draw lines connecting path
+    pathPreviewGraphics.moveTo(path[0].x * TILE_SIZE + TILE_SIZE / 2, path[0].y * TILE_SIZE + TILE_SIZE / 2);
+    for (let i = 1; i < path.length; i++) {
+        pathPreviewGraphics.lineTo(path[i].x * TILE_SIZE + TILE_SIZE / 2, path[i].y * TILE_SIZE + TILE_SIZE / 2);
+    }
+    pathPreviewGraphics.stroke({ color: 0x3B82F6, width: 3, alpha: 0.9 });
+    
+    // Draw circle at destination
+    const endPoint = path[path.length - 1];
+    pathPreviewGraphics.circle(endPoint.x * TILE_SIZE + TILE_SIZE / 2, endPoint.y * TILE_SIZE + TILE_SIZE / 2, 8);
+    pathPreviewGraphics.fill({ color: 0x3B82F6, alpha: 0.8 });
+    pathPreviewGraphics.stroke({ color: 0xFFFFFF, width: 2, alpha: 0.9 });
+    
+    overlayContainer.addChild(pathPreviewGraphics);
+}
+
+// Clear path preview
+function clearPathPreviewPixi() {
+    if (pathPreviewGraphics) {
+        pathPreviewGraphics.destroy();
+        pathPreviewGraphics = null;
+    }
+}
+
+// Show tile tooltip for PixiJS
+function showTileTooltipPixi(event, tile, worldX, worldY) {
+    let tooltipText = '';
+    
+    const terrainData = getTerrainData(tile.terrain);
+    tooltipText = `${terrainData.name}`;
+    
+    if (tile.unit) {
+        const level = tile.unit.level || 1;
+        const exp = tile.unit.experience || 0;
+        tooltipText += `\n${tile.unit.name} (${tile.unit.class}) Lv.${level}\nHP: ${tile.unit.currentHP}/${tile.unit.maxHP}\nEXP: ${exp}/100`;
+        
+        // Add weapon info if available
+        if (tile.unit.weapon) {
+            tooltipText += `\nWeapon: ${tile.unit.weapon.name}`;
+        }
+    } else {
+        tooltipText += `\nMove Cost: ${terrainData.movementCost}`;
+        if (terrainData.defensiveBonus > 0) {
+            tooltipText += `\nDefense: +${terrainData.defensiveBonus}`;
+        }
+        if (terrainData.avoidBonus > 0) {
+            tooltipText += `\nAvoid: +${terrainData.avoidBonus}`;
+        }
+    }
+    
+    // Create or update tooltip
+    let tooltip = document.getElementById('mapTooltip');
+    if (!tooltip) {
+        tooltip = document.createElement('div');
+        tooltip.id = 'mapTooltip';
+        tooltip.className = 'map-tooltip';
+        document.body.appendChild(tooltip);
+    }
+    
+    // Convert PixiJS event coordinates to screen coordinates
+    const pixiApp = window.pixiApp;
+    let screenX, screenY;
+    
+    if (event && event.global) {
+        // Use global coordinates from PixiJS event
+        screenX = event.global.x;
+        screenY = event.global.y;
+    } else {
+        // Fallback: convert world coordinates to screen
+        const mapContainerElement = document.querySelector('.map-container');
+        if (mapContainerElement) {
+            const rect = mapContainerElement.getBoundingClientRect();
+            const screenPos = worldToScreen(worldX, worldY);
+            screenX = rect.left + screenPos.x;
+            screenY = rect.top + screenPos.y;
+        } else {
+            screenX = 0;
+            screenY = 0;
+        }
+    }
+    
+    tooltip.textContent = tooltipText;
+    tooltip.style.display = 'block';
+    tooltip.style.left = (screenX + 10) + 'px';
+    tooltip.style.top = (screenY + 10) + 'px';
+    
+    // Adjust tooltip position if it goes off screen
+    setTimeout(() => {
+        const tooltipRect = tooltip.getBoundingClientRect();
+        const windowWidth = window.innerWidth;
+        const windowHeight = window.innerHeight;
+        
+        if (tooltipRect.right > windowWidth) {
+            tooltip.style.left = (screenX - tooltipRect.width - 10) + 'px';
+        }
+        if (tooltipRect.bottom > windowHeight) {
+            tooltip.style.top = (screenY - tooltipRect.height - 10) + 'px';
+        }
+    }, 0);
+}
+

@@ -2,8 +2,90 @@
 
 let pendingBattle = null; // Store pending battle info
 
+// Camera and viewport system
+const TILE_SIZE = 36; // Base tile size in pixels
+const TILE_GAP = 0; // Gap between tiles
+
+const camera = {
+    x: 0, // World X coordinate of camera center
+    y: 0, // World Y coordinate of camera center
+    zoom: 1.0, // Zoom level (0.1 to 4.0)
+    minZoom: 0.1,
+    maxZoom: 4.0
+};
+
+// Pan state
+let isPanning = false;
+let panStartX = 0;
+let panStartY = 0;
+let panStartCameraX = 0;
+let panStartCameraY = 0;
+
+// Coordinate conversion utilities
+function worldToScreen(worldX, worldY) {
+    const mapContainer = document.querySelector('.map-container');
+    if (!mapContainer) return { x: 0, y: 0 };
+    
+    const containerRect = mapContainer.getBoundingClientRect();
+    const centerX = containerRect.width / 2;
+    const centerY = containerRect.height / 2;
+    
+    // Calculate screen position relative to container center
+    const screenX = centerX + (worldX - camera.x) * TILE_SIZE * camera.zoom;
+    const screenY = centerY + (worldY - camera.y) * TILE_SIZE * camera.zoom;
+    
+    return { x: screenX, y: screenY };
+}
+
+function screenToWorld(screenX, screenY) {
+    const mapContainer = document.querySelector('.map-container');
+    if (!mapContainer) return { x: 0, y: 0 };
+    
+    const containerRect = mapContainer.getBoundingClientRect();
+    const centerX = containerRect.width / 2;
+    const centerY = containerRect.height / 2;
+    
+    // Calculate world position from screen position
+    const worldX = camera.x + (screenX - centerX) / (TILE_SIZE * camera.zoom);
+    const worldY = camera.y + (screenY - centerY) / (TILE_SIZE * camera.zoom);
+    
+    return { x: worldX, y: worldY };
+}
+
+// Get visible chunk range based on camera
+function getVisibleChunkRange() {
+    const mapContainer = document.querySelector('.map-container');
+    if (!mapContainer) {
+        return { minChunkX: -1, maxChunkX: 1, minChunkY: -1, maxChunkY: 1 };
+    }
+    
+    const containerRect = mapContainer.getBoundingClientRect();
+    const viewportWidth = containerRect.width;
+    const viewportHeight = containerRect.height;
+    
+    // Calculate world coordinates of viewport corners
+    const topLeft = screenToWorld(0, 0);
+    const bottomRight = screenToWorld(viewportWidth, viewportHeight);
+    
+    // Get chunk coordinates
+    const topLeftChunk = getChunkCoords(Math.floor(topLeft.x), Math.floor(topLeft.y));
+    const bottomRightChunk = getChunkCoords(Math.ceil(bottomRight.x), Math.ceil(bottomRight.y));
+    
+    return {
+        minChunkX: topLeftChunk.chunkX - 1,
+        maxChunkX: bottomRightChunk.chunkX + 1,
+        minChunkY: topLeftChunk.chunkY - 1,
+        maxChunkY: bottomRightChunk.chunkY + 1,
+        viewportWidth: Math.ceil(viewportWidth / (TILE_SIZE * camera.zoom)) + 2,
+        viewportHeight: Math.ceil(viewportHeight / (TILE_SIZE * camera.zoom)) + 2
+    };
+}
+
 // Initialize the game
-function initializeGame() {
+async function initializeGame() {
+    // Initialize PixiJS first
+    await initializePixiJS();
+    
     // Generate map
     generateDefaultMap();
     
@@ -35,6 +117,12 @@ function initializeGame() {
     initializeCharacterInventory(enemy3);
     addUnit(enemy3);
     
+    // Center camera on first player unit
+    if (player1) {
+        camera.x = player1.x;
+        camera.y = player1.y;
+    }
+    
     // Render map
     renderMap();
     
@@ -65,148 +153,242 @@ function initializeGame() {
     }
 }
 
-// Update tile overlays without full re-render (preserves event listeners)
+// Update tile overlays without full re-render (PixiJS version)
 function updateTileOverlays() {
-    const tiles = document.querySelectorAll('.map-tile');
-    tiles.forEach(tileElement => {
-        const x = parseInt(tileElement.dataset.x);
-        const y = parseInt(tileElement.dataset.y);
-        const tile = getTile(x, y);
-        
-        if (!tile) return;
-        
-        // Update overlay classes without removing element
-        tileElement.classList.toggle('movement-overlay', tile.movementOverlay);
-        tileElement.classList.toggle('range-overlay', tile.rangeOverlay);
-        tileElement.classList.toggle('enemy-range-overlay', tile.enemyRangeOverlay);
-        tileElement.classList.toggle('global-enemy-range-overlay', tile.globalEnemyRangeOverlay);
-        tileElement.classList.toggle('path-preview', tile.pathPreview);
-    });
+    // Re-render overlays for all active sprites
+    if (typeof renderOverlays !== 'undefined') {
+        renderOverlays();
+    } else {
+        // Fallback: re-render map
+        renderMap();
+    }
 }
 
-// Render the map
+// Render the map using PixiJS (chunk-based with camera)
 function renderMap() {
-    const mapGrid = document.getElementById('mapGrid');
-    if (!mapGrid) return;
+    const pixiApp = window.pixiApp;
+    if (!pixiApp || !pixiMapContainer) {
+        console.warn('PixiJS not initialized');
+        return;
+    }
     
-    // Clear hover states before re-rendering to prevent stuck hovers
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-        for (let x = 0; x < MAP_WIDTH; x++) {
-            const tile = getTile(x, y);
-            if (tile) {
-                tile.hovered = false;
+    // Get visible chunk range
+    const visibleRange = getVisibleChunkRange();
+    
+    // Load/generate chunks in visible range
+    for (let chunkY = visibleRange.minChunkY; chunkY <= visibleRange.maxChunkY; chunkY++) {
+        for (let chunkX = visibleRange.minChunkX; chunkX <= visibleRange.maxChunkX; chunkX++) {
+            getChunk(chunkX, chunkY);
+        }
+    }
+    
+    // Unload distant chunks
+    if (typeof unloadDistantChunks !== 'undefined') {
+        unloadDistantChunks(
+            visibleRange.minChunkX,
+            visibleRange.minChunkY,
+            visibleRange.maxChunkX - visibleRange.minChunkX + 1,
+            visibleRange.maxChunkY - visibleRange.minChunkY + 1
+        );
+    }
+    
+    // Clear hover states from loaded chunks
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.hovered = false;
+                }
             }
         }
     }
     
-    mapGrid.innerHTML = '';
+    // Update camera transform
+    updateCameraTransform();
     
-    for (let y = 0; y < MAP_HEIGHT; y++) {
-        for (let x = 0; x < MAP_WIDTH; x++) {
-            const tile = getTile(x, y);
-            if (!tile) continue;
+    // Track which tiles should be visible
+    const visibleTiles = new Set();
+    
+    // Render visible chunks
+    for (let chunkY = visibleRange.minChunkY; chunkY <= visibleRange.maxChunkY; chunkY++) {
+        for (let chunkX = visibleRange.minChunkX; chunkX <= visibleRange.maxChunkX; chunkX++) {
+            const chunk = getChunk(chunkX, chunkY);
+            if (!chunk) continue;
             
-            const tileElement = document.createElement('div');
-            tileElement.className = `map-tile ${tile.terrain}`;
-            tileElement.dataset.x = x;
-            tileElement.dataset.y = y;
-            
-            // Add overlays
-            if (tile.movementOverlay) {
-                tileElement.classList.add('movement-overlay');
-            }
-            if (tile.rangeOverlay) {
-                tileElement.classList.add('range-overlay');
-            }
-            if (tile.enemyRangeOverlay) {
-                tileElement.classList.add('enemy-range-overlay');
-            }
-            if (tile.globalEnemyRangeOverlay) {
-                tileElement.classList.add('global-enemy-range-overlay');
-            }
-            if (tile.selected) {
-                tileElement.classList.add('selected');
-            }
-            // Don't add hovered class here - it will be set by hover handlers
-            if (tile.pathPreview) {
-                tileElement.classList.add('path-preview');
-            }
-            
-            // Add unit if present
-            if (tile.unit) {
-                // Create unit container
-                const unitContainer = document.createElement('div');
-                unitContainer.className = 'unit-container';
-                
-                // Create HP bar
-                const hpBarContainer = document.createElement('div');
-                hpBarContainer.className = 'map-unit-hp-bar-container';
-                
-                const hpBarFill = document.createElement('div');
-                hpBarFill.className = 'map-unit-hp-bar-fill';
-                const hpPercent = (tile.unit.currentHP / tile.unit.maxHP) * 100;
-                hpBarFill.style.width = `${hpPercent}%`;
-                
-                // Color based on HP percentage with Fire Emblem style gradients
-                if (hpPercent <= 30) {
-                    hpBarFill.style.background = 'linear-gradient(180deg,rgb(249, 8, 8) 0%,rgb(108, 12, 26) 100%)'; // Light red gradient
-                    hpBarFill.classList.add('hp-low');
-                } else if (hpPercent <= 60) {
-                    hpBarFill.style.background = 'linear-gradient(180deg, #ffd93d 0%,rgb(144, 108, 16) 100%)'; // Light yellow/gold gradient
-                    hpBarFill.classList.add('hp-medium');
-                } else {
-                    hpBarFill.style.background = 'linear-gradient(180deg,rgb(0, 249, 50) 0%,rgb(41, 147, 58) 100%)'; // Light green gradient
-                    hpBarFill.classList.add('hp-high');
+            for (let localY = 0; localY < CHUNK_SIZE; localY++) {
+                for (let localX = 0; localX < CHUNK_SIZE; localX++) {
+                    const tile = chunk.tiles[localY][localX];
+                    if (!tile) continue;
+                    
+                    const worldX = tile.worldX;
+                    const worldY = tile.worldY;
+                    const tileKey = `${worldX},${worldY}`;
+                    
+                    // Skip if already processed
+                    if (visibleTiles.has(tileKey)) continue;
+                    visibleTiles.add(tileKey);
+                    
+                    // Calculate screen position to check visibility
+                    const screenPos = worldToScreen(worldX, worldY);
+                    const mapContainerElement = document.querySelector('.map-container');
+                    if (mapContainerElement) {
+                        const containerRect = mapContainerElement.getBoundingClientRect();
+                        const tileSize = TILE_SIZE * camera.zoom;
+                        const buffer = tileSize * 2;
+                        if (screenPos.x + tileSize + buffer < 0 || screenPos.x - buffer > containerRect.width ||
+                            screenPos.y + tileSize + buffer < 0 || screenPos.y - buffer > containerRect.height) {
+                            // Tile is off-screen, remove sprite if it exists
+                            removeTileSprite(worldX, worldY);
+                            continue;
+                        }
+                    }
+                    
+                    // Create or update sprite for this tile
+                    const sprite = createTileSprite(worldX, worldY, tile.terrain);
+                    if (!sprite) continue;
+                    
+                    // Attach click handler if not already attached (hover handlers are in createTileSprite)
+                    if (!sprite._clickHandlerAttached) {
+                        sprite.on('pointerdown', (event) => {
+                            event.stopPropagation();
+                            handleTileClickPixi(sprite.worldX, sprite.worldY);
+                        });
+                        sprite._clickHandlerAttached = true;
+                    }
+                    
+                    // Always ensure hover border is hidden when sprite is updated (prevents stuck hover states)
+                    if (sprite.hoverBorder) {
+                        sprite.hoverBorder.visible = false;
+                    }
                 }
-                
-                hpBarContainer.appendChild(hpBarFill);
-                unitContainer.appendChild(hpBarContainer);
-                
-                // Create unit element
-                const unitElement = document.createElement('div');
-                unitElement.className = `unit-on-tile ${tile.unit.isPlayer ? 'player' : 'enemy'}`;
-                unitElement.textContent = tile.unit.isPlayer ? '⚔️' : '👹';
-                const level = tile.unit.level || 1;
-                unitElement.title = `${tile.unit.name} (${tile.unit.class}) Lv.${level} - HP: ${tile.unit.currentHP}/${tile.unit.maxHP}`;
-                
-                // Apply reduced opacity if unit has moved or acted
-                if (tile.unit.moved || tile.unit.acted) {
-                    unitElement.classList.add('acted');
-                    hpBarContainer.style.opacity = '0.75';
-                }
-                
-                unitContainer.appendChild(unitElement);
-                tileElement.appendChild(unitContainer);
             }
-            
-            mapGrid.appendChild(tileElement);
         }
     }
     
-    // Attach click handlers
-    attachTileHandlers();
+    // Remove sprites for tiles that are no longer visible
+    for (const [key, sprite] of activeSprites.entries()) {
+        if (!visibleTiles.has(key)) {
+            removeTileSprite(sprite.worldX, sprite.worldY);
+        }
+    }
     
-    // Render path preview lines if there's a path
-    renderPathPreview();
+    // Render overlays
+    renderOverlays();
     
-    // Restore enemy ranges if an enemy is selected for range display
+    // Render units
+    renderUnits();
+    
+    // Render path preview
+    if (typeof currentPathPreview !== 'undefined' && currentPathPreview) {
+        renderPathPreviewPixi(currentPathPreview);
+    } else {
+        clearPathPreviewPixi();
+    }
+    
+    // Restore enemy ranges if needed
     if (selectedEnemyForRanges && typeof showEnemyRanges !== 'undefined') {
-        // Check if enemy still exists and is alive
         const currentTile = getTile(selectedEnemyForRanges.x, selectedEnemyForRanges.y);
         if (currentTile && currentTile.unit === selectedEnemyForRanges && selectedEnemyForRanges.currentHP > 0) {
             showEnemyRanges(selectedEnemyForRanges);
-            updateTileOverlays();
         } else {
-            // Enemy no longer exists or moved, clear selection
             selectedEnemyForRanges = null;
         }
     }
     
-    // Restore global enemy ranges if toggle is active
     if (globalEnemyRangesActive && typeof showGlobalEnemyRanges !== 'undefined') {
         showGlobalEnemyRanges();
-        updateTileOverlays();
     }
+}
+
+// Render overlays using PixiJS
+function renderOverlays() {
+    if (!overlayContainer) return;
+    
+    // Clear all overlays first
+    clearAllOverlays();
+    
+    // Render overlays for visible tiles
+    for (const [key, sprite] of activeSprites.entries()) {
+        const tile = getTile(sprite.worldX, sprite.worldY);
+        if (tile) {
+            renderTileOverlay(sprite.worldX, sprite.worldY, tile);
+        }
+    }
+}
+
+// Render units using PixiJS
+function renderUnits() {
+    if (!unitContainer) return;
+    
+    // Get all units
+    let allUnits = [];
+    if (typeof getPlayerUnits !== 'undefined') {
+        allUnits.push(...getPlayerUnits());
+    }
+    if (typeof getEnemyUnits !== 'undefined') {
+        allUnits.push(...getEnemyUnits());
+    }
+    
+    // Track which units should be visible
+    const visibleUnits = new Set();
+    
+    // Create/update sprites for all units
+    for (const unit of allUnits) {
+        if (unit.currentHP <= 0) {
+            removeUnitSprite(unit);
+            continue;
+        }
+        
+        visibleUnits.add(unit);
+        createUnitSprite(unit);
+        updateUnitSprite(unit);
+    }
+    
+    // Remove sprites for units that no longer exist
+    for (const unit of unitSpriteMap.keys()) {
+        if (!visibleUnits.has(unit)) {
+            removeUnitSprite(unit);
+        }
+    }
+}
+
+// PixiJS event handlers - create synthetic events for compatibility
+function handleTileClickPixi(worldX, worldY) {
+    const syntheticEvent = {
+        currentTarget: {
+            dataset: {
+                worldX: worldX,
+                worldY: worldY
+            }
+        },
+        stopPropagation: () => {}
+    };
+    handleTileClick(syntheticEvent);
+}
+
+function handleTileHoverPixi(worldX, worldY) {
+    const syntheticEvent = {
+        currentTarget: {
+            dataset: {
+                worldX: worldX,
+                worldY: worldY
+            }
+        }
+    };
+    handleTileHover(syntheticEvent);
+}
+
+function handleTileHoverEndPixi(worldX, worldY) {
+    const syntheticEvent = {
+        currentTarget: {
+            dataset: {
+                worldX: worldX,
+                worldY: worldY
+            }
+        }
+    };
+    handleTileHoverEnd(syntheticEvent);
 }
 
 // Attach click handlers to tiles
@@ -224,37 +406,41 @@ function handleTileClick(event) {
     // Stop propagation to ensure click is handled
     event.stopPropagation();
     
-    const x = parseInt(event.currentTarget.dataset.x);
-    const y = parseInt(event.currentTarget.dataset.y);
+    const worldX = parseInt(event.currentTarget.dataset.worldX);
+    const worldY = parseInt(event.currentTarget.dataset.worldY);
     
     // Check phase - use state machine if available, fallback to old system
-    // Always allow clicks during initialization - phase will be set properly
-    let canAct = true;
+    // Units can only be selected during player phase
+    let canAct = false;
+    let currentPhase = null;
     
     if (typeof gameStateMachine !== 'undefined' && gameStateMachine.isPhase) {
-        const currentPhase = gameStateMachine.getPhase();
+        currentPhase = gameStateMachine.getPhase();
         canAct = currentPhase === PHASE_STATES.PLAYER_PHASE;
     } else if (typeof getCurrentPhase !== 'undefined') {
-        canAct = getCurrentPhase() === PHASES.PLAYER;
+        currentPhase = getCurrentPhase();
+        canAct = currentPhase === PHASES.PLAYER;
+    } else {
+        // If phase system isn't available, allow (for initialization)
+        canAct = true;
     }
     
-    // Don't block if phase system isn't ready yet
-    if (!canAct && typeof gameStateMachine !== 'undefined' && gameStateMachine.getPhase) {
-        const phase = gameStateMachine.getPhase();
-        // Allow if phase is not set yet (initialization)
-        if (!phase) {
-            canAct = true;
-        }
+    // Block all interactions during enemy phase
+    if (currentPhase === PHASE_STATES.ENEMY_PHASE || currentPhase === PHASES.ENEMY) {
+        console.log('[CLICK] Blocked: Enemy phase active');
+        return;
     }
     
-    if (!canAct) {
+    // Block all interactions if not in player phase (unless phase system isn't ready)
+    if (!canAct && currentPhase !== null) {
+        console.log('[CLICK] Blocked: Not in player phase');
         return;
     }
     
     const selectedUnit = (typeof gameStateMachine !== 'undefined' && gameStateMachine.getSelectedUnit) 
         ? gameStateMachine.getSelectedUnit() 
         : getSelectedUnit();
-    const clickedTile = getTile(x, y);
+    const clickedTile = getTile(worldX, worldY);
     
     if (!clickedTile) return;
     
@@ -264,7 +450,7 @@ function handleTileClick(event) {
         const weapon = getUnitWeapon(selectedUnit);
         if (weapon) {
             const weaponRange = getWeaponRange(selectedUnit);
-            const distance = getDistance(selectedUnit.x, selectedUnit.y, x, y);
+            const distance = getDistance(selectedUnit.x, selectedUnit.y, worldX, worldY);
             
             // If clicking on enemy in attack range, initiate attack
             if (distance <= weaponRange && clickedTile.unit && !clickedTile.unit.isPlayer) {
@@ -317,6 +503,16 @@ function handleTileClick(event) {
     
     // If clicking on a player unit, select it
     if (clickedTile.unit && clickedTile.unit.isPlayer) {
+        // Double-check: Cannot select units during enemy phase
+        const currentPhase = (typeof gameStateMachine !== 'undefined' && gameStateMachine.isPhase) 
+            ? gameStateMachine.getPhase() 
+            : (typeof getCurrentPhase !== 'undefined' ? getCurrentPhase() : null);
+        
+        if (currentPhase === PHASE_STATES.ENEMY_PHASE || currentPhase === PHASES.ENEMY) {
+            console.log('[CLICK] Cannot select units during enemy phase');
+            return;
+        }
+        
         const clickedUnit = clickedTile.unit;
         
         // If clicking the same unit, toggle attack mode (only if unit hasn't moved/acted)
@@ -414,7 +610,7 @@ function handleTileClick(event) {
         const weapon = getUnitWeapon(selectedUnit);
         if (weapon) {
             const weaponRange = getWeaponRange(selectedUnit);
-            const distance = getDistance(selectedUnit.x, selectedUnit.y, x, y);
+            const distance = getDistance(selectedUnit.x, selectedUnit.y, worldX, worldY);
             
             if (distance <= weaponRange && clickedTile.unit && !clickedTile.unit.isPlayer) {
                 // Show battle forecast
@@ -432,11 +628,11 @@ function handleTileClick(event) {
     if (selectedUnit && !selectedUnit.moved) {
         // Check if clicking on movement range
         const reachableTiles = getMovementRangeTiles(selectedUnit);
-        const canMove = reachableTiles.some(t => t.x === x && t.y === y);
+        const canMove = reachableTiles.some(t => t.x === worldX && t.y === worldY);
         
         if (canMove && !clickedTile.unit) {
             // Move unit with animation
-            const path = findPath(selectedUnit.x, selectedUnit.y, x, y, selectedUnit.mov);
+            const path = findPath(selectedUnit.x, selectedUnit.y, worldX, worldY, selectedUnit.mov);
             if (path && path.length > 1) {
                 animateUnitMovement(selectedUnit, path).then(() => {
                     // Log movement
@@ -470,7 +666,7 @@ function handleTileClick(event) {
         // If clicking on enemy in movement range, move then attack
         if (canMove && clickedTile.unit && !clickedTile.unit.isPlayer) {
             // Move adjacent to enemy
-            const adjacentTiles = getAdjacentTiles(clickedTile.x, clickedTile.y);
+            const adjacentTiles = getAdjacentTiles(worldX, worldY);
             const bestAdjacent = adjacentTiles.find(t => {
                 const reachable = reachableTiles.find(r => r.x === t.x && r.y === t.y);
                 return reachable && !t.unit;
@@ -520,7 +716,7 @@ function handleTileClick(event) {
         const weapon = getUnitWeapon(selectedUnit);
         if (weapon) {
             const weaponRange = getWeaponRange(selectedUnit);
-            const distance = getDistance(selectedUnit.x, selectedUnit.y, x, y);
+            const distance = getDistance(selectedUnit.x, selectedUnit.y, worldX, worldY);
             
             if (distance <= weaponRange && clickedTile.unit && !clickedTile.unit.isPlayer) {
                 // Transition to attacking state
@@ -546,7 +742,7 @@ function handleTileClick(event) {
         const weapon = getUnitWeapon(selectedUnit);
         if (weapon) {
             const weaponRange = getWeaponRange(selectedUnit);
-            const distance = getDistance(selectedUnit.x, selectedUnit.y, x, y);
+            const distance = getDistance(selectedUnit.x, selectedUnit.y, worldX, worldY);
             
             console.log('[CLICK] Weapon range:', weaponRange, 'distance:', distance, 'has enemy:', clickedTile.unit && !clickedTile.unit.isPlayer);
             
@@ -576,7 +772,7 @@ function handleTileClick(event) {
         let isInMovementRange = false;
         if (!selectedUnit.moved && typeof getMovementRangeTiles !== 'undefined') {
             const reachableTiles = getMovementRangeTiles(selectedUnit);
-            isInMovementRange = reachableTiles.some(t => t.x === x && t.y === y);
+            isInMovementRange = reachableTiles.some(t => t.x === worldX && t.y === worldY);
         }
         
         // Check if tile is in attack range
@@ -584,7 +780,7 @@ function handleTileClick(event) {
         const weapon = getUnitWeapon(selectedUnit);
         if (weapon && typeof getWeaponRange !== 'undefined' && typeof getDistance !== 'undefined') {
             const weaponRange = getWeaponRange(selectedUnit);
-            const distance = getDistance(selectedUnit.x, selectedUnit.y, x, y);
+            const distance = getDistance(selectedUnit.x, selectedUnit.y, worldX, worldY);
             isInAttackRange = distance <= weaponRange;
         }
         
@@ -643,9 +839,9 @@ let globalEnemyRangesActive = false;
 
 // Handle tile hover
 function handleTileHover(event) {
-    const x = parseInt(event.currentTarget.dataset.x);
-    const y = parseInt(event.currentTarget.dataset.y);
-    const tile = getTile(x, y);
+    const worldX = parseInt(event.currentTarget.dataset.worldX);
+    const worldY = parseInt(event.currentTarget.dataset.worldY);
+    const tile = getTile(worldX, worldY);
     
     if (!tile) return;
     
@@ -759,11 +955,11 @@ function handleTileHover(event) {
         const isAttackMode = selectedUnit && (gameStateMachine.isState(GAME_STATES.ATTACK_MODE) || selectedUnit.attackMode);
         if (selectedUnit && !selectedUnit.moved && !isAttackMode) {
             const reachableTiles = getMovementRangeTiles(selectedUnit);
-            const canReach = reachableTiles.some(t => t.x === x && t.y === y);
+            const canReach = reachableTiles.some(t => t.x === worldX && t.y === worldY);
             
             if (canReach) { // Can only move to empty tiles
                 // Show path to this tile
-                const path = findPath(selectedUnit.x, selectedUnit.y, x, y, selectedUnit.mov);
+                const path = findPath(selectedUnit.x, selectedUnit.y, worldX, worldY, selectedUnit.mov);
                 if (path && path.length > 1) { // Path should have at least 2 tiles (start and end)
                     // Store path for line rendering (include unit's current position for line start)
                     currentPathPreview = path;
@@ -781,9 +977,9 @@ function handleTileHover(event) {
 
 // Handle tile hover end
 function handleTileHoverEnd(event) {
-    const x = parseInt(event.currentTarget.dataset.x);
-    const y = parseInt(event.currentTarget.dataset.y);
-    const tile = getTile(x, y);
+    const worldX = parseInt(event.currentTarget.dataset.worldX);
+    const worldY = parseInt(event.currentTarget.dataset.worldY);
+    const tile = getTile(worldX, worldY);
     
     if (!tile) return;
     
@@ -807,8 +1003,8 @@ function handleTileHoverEnd(event) {
     const hoveredTile = hoveredElement?.closest('.map-tile');
     
     if (hoveredTile) {
-        const hoveredX = parseInt(hoveredTile.dataset.x);
-        const hoveredY = parseInt(hoveredTile.dataset.y);
+        const hoveredX = parseInt(hoveredTile.dataset.worldX);
+        const hoveredY = parseInt(hoveredTile.dataset.worldY);
         const hoveredTileData = getTile(hoveredX, hoveredY);
         
         // If hovering over a different unit, keep showing its ranges (only if it hasn't acted)
@@ -885,17 +1081,23 @@ function handleTileHoverEnd(event) {
 // Clear path preview from all tiles
 function clearPathPreview() {
     currentPathPreview = null;
-    // Remove SVG overlay if it exists
+    
+    // Clear PixiJS path preview
+    if (typeof clearPathPreviewPixi !== 'undefined') {
+        clearPathPreviewPixi();
+    }
+    
+    // Remove SVG overlay if it exists (fallback for DOM)
     const pathOverlay = document.getElementById('pathPreviewOverlay');
     if (pathOverlay) {
         pathOverlay.remove();
     }
     
-    // Also clear tile pathPreview flags for backwards compatibility
-    if (typeof MAP_HEIGHT !== 'undefined' && typeof MAP_WIDTH !== 'undefined') {
-        for (let y = 0; y < MAP_HEIGHT; y++) {
-            for (let x = 0; x < MAP_WIDTH; x++) {
-                const t = getTile(x, y);
+    // Clear tile pathPreview flags
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const t = chunk.tiles[y][x];
                 if (t && t.pathPreview) {
                     t.pathPreview = false;
                 }
@@ -904,9 +1106,15 @@ function clearPathPreview() {
     }
 }
 
-// Render path preview as lines with circle at end
+// Render path preview as lines with circle at end (PixiJS version)
 function renderPathPreview() {
-    // Remove existing overlay
+    // Use PixiJS path preview if available
+    if (typeof renderPathPreviewPixi !== 'undefined') {
+        renderPathPreviewPixi(currentPathPreview);
+        return;
+    }
+    
+    // Fallback to SVG (should not be needed if PixiJS is working)
     const existingOverlay = document.getElementById('pathPreviewOverlay');
     if (existingOverlay) {
         existingOverlay.remove();
@@ -916,10 +1124,10 @@ function renderPathPreview() {
         return;
     }
     
+    // SVG fallback code (kept for compatibility)
     const mapGrid = document.getElementById('mapGrid');
     if (!mapGrid) return;
     
-    // Create SVG overlay
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.id = 'pathPreviewOverlay';
     svg.style.position = 'absolute';
@@ -930,30 +1138,12 @@ function renderPathPreview() {
     svg.style.pointerEvents = 'none';
     svg.style.zIndex = '10';
     
-    // Get grid bounding box for relative positioning
     const gridRect = mapGrid.getBoundingClientRect();
-    
-    // Calculate center positions for each tile in the path using actual DOM positions
     const pathPoints = currentPathPreview.map((tile) => {
-        // Find the actual tile element in the DOM
-        const tileElement = mapGrid.querySelector(`[data-x="${tile.x}"][data-y="${tile.y}"]`);
-        if (tileElement) {
-            const tileRect = tileElement.getBoundingClientRect();
-            // Calculate relative position to the map grid
-            const x = tileRect.left - gridRect.left + tileRect.width / 2;
-            const y = tileRect.top - gridRect.top + tileRect.height / 2;
-            return { x, y, tile };
-        } else {
-            // Fallback: calculate position assuming no gap
-            const tileSize = 36;
-            const padding = 20;
-            const x = padding + tile.x * tileSize + tileSize / 2;
-            const y = padding + tile.y * tileSize + tileSize / 2;
-            return { x, y, tile };
-        }
+        const screenPos = worldToScreen(tile.x, tile.y);
+        return { x: screenPos.x, y: screenPos.y, tile };
     });
     
-    // Draw lines connecting path tiles (from unit position to destination)
     if (pathPoints.length >= 2) {
         const pathLine = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
         const points = pathPoints.map(p => `${p.x},${p.y}`).join(' ');
@@ -965,7 +1155,6 @@ function renderPathPreview() {
         pathLine.setAttribute('stroke-linejoin', 'round');
         svg.appendChild(pathLine);
         
-        // Add circle at the end (destination)
         const endPoint = pathPoints[pathPoints.length - 1];
         const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
         circle.setAttribute('cx', endPoint.x);
@@ -977,7 +1166,6 @@ function renderPathPreview() {
         svg.appendChild(circle);
     }
     
-    // Append SVG to map grid
     mapGrid.style.position = 'relative';
     mapGrid.appendChild(svg);
 }
@@ -1395,6 +1583,143 @@ function initializeEventListeners() {
             location.reload();
         });
     }
+    
+    // Zoom and pan handlers
+    setupZoomAndPan();
+}
+
+// Setup zoom and pan controls
+function setupZoomAndPan() {
+    const mapContainerElement = document.querySelector('.map-container');
+    if (!mapContainerElement) return;
+    
+    // Mouse wheel zoom - attach to PixiJS canvas if available, otherwise DOM
+    const pixiApp = window.pixiApp;
+    const zoomTarget = (pixiApp && pixiApp.canvas) ? pixiApp.canvas : mapContainerElement;
+    if (!zoomTarget) return;
+    
+    zoomTarget.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        
+        const delta = e.deltaY > 0 ? -0.1 : 0.1;
+        const newZoom = Math.max(camera.minZoom, Math.min(camera.maxZoom, camera.zoom + delta));
+        
+        // Zoom towards mouse position
+        const rect = (pixiApp && pixiApp.canvas) ? pixiApp.canvas.getBoundingClientRect() : mapContainerElement.getBoundingClientRect();
+        const mouseX = e.clientX - rect.left;
+        const mouseY = e.clientY - rect.top;
+        
+        // Get world coordinates at mouse position before zoom
+        const worldBefore = screenToWorld(mouseX, mouseY);
+        
+        // Update zoom
+        camera.zoom = newZoom;
+        
+        // Get world coordinates at mouse position after zoom
+        const worldAfter = screenToWorld(mouseX, mouseY);
+        
+        // Adjust camera to keep the same world point under the mouse
+        camera.x += worldBefore.x - worldAfter.x;
+        camera.y += worldBefore.y - worldAfter.y;
+        
+        renderMap();
+    }, { passive: false });
+    
+    // Mouse drag pan - attach to PixiJS canvas if available, otherwise DOM
+    const panTarget = (pixiApp && pixiApp.canvas) ? pixiApp.canvas : mapContainerElement;
+    if (!panTarget) return;
+    
+    panTarget.addEventListener('mousedown', (e) => {
+        // Only pan with middle mouse button or right mouse button, or if no unit is selected
+        if (e.button === 1 || e.button === 2 || !getSelectedUnit()) {
+            e.preventDefault();
+            isPanning = true;
+            panStartX = e.clientX;
+            panStartY = e.clientY;
+            panStartCameraX = camera.x;
+            panStartCameraY = camera.y;
+            if (mapContainerElement) {
+                mapContainerElement.style.cursor = 'grabbing';
+            }
+        }
+    });
+    
+    document.addEventListener('mousemove', (e) => {
+        if (isPanning) {
+            if (!mapContainerElement) return;
+            
+            const rect = mapContainerElement.getBoundingClientRect();
+            const deltaX = (e.clientX - panStartX) / (TILE_SIZE * camera.zoom);
+            const deltaY = (e.clientY - panStartY) / (TILE_SIZE * camera.zoom);
+            
+            camera.x = panStartCameraX - deltaX;
+            camera.y = panStartCameraY - deltaY;
+            
+            renderMap();
+        }
+    });
+    
+    document.addEventListener('mouseup', (e) => {
+        if (isPanning) {
+            isPanning = false;
+            if (mapContainerElement) {
+                mapContainerElement.style.cursor = '';
+            }
+        }
+    });
+    
+    // Prevent context menu on right click (for panning)
+    const contextMenuTarget = (pixiApp && pixiApp.canvas) ? pixiApp.canvas : mapContainerElement;
+    if (contextMenuTarget) {
+        contextMenuTarget.addEventListener('contextmenu', (e) => {
+            if (!getSelectedUnit()) {
+                e.preventDefault();
+            }
+        });
+    }
+    
+    // Arrow key panning
+    const panKeys = {
+        'ArrowUp': { x: 0, y: -1 },
+        'ArrowDown': { x: 0, y: 1 },
+        'ArrowLeft': { x: -1, y: 0 },
+        'ArrowRight': { x: 1, y: 0 }
+    };
+    
+    let panKeyState = {};
+    
+    document.addEventListener('keydown', (e) => {
+        if (panKeys[e.key] && !panKeyState[e.key]) {
+            panKeyState[e.key] = true;
+            const panSpeed = 0.5 / camera.zoom; // Pan faster when zoomed out
+            camera.x += panKeys[e.key].x * panSpeed;
+            camera.y += panKeys[e.key].y * panSpeed;
+            renderMap();
+        }
+    });
+    
+    document.addEventListener('keyup', (e) => {
+        if (panKeys[e.key]) {
+            panKeyState[e.key] = false;
+        }
+    });
+    
+    // Zoom in/out buttons (optional - can be added to HTML)
+    const zoomInBtn = document.getElementById('zoomInBtn');
+    if (zoomInBtn) {
+        zoomInBtn.addEventListener('click', () => {
+            camera.zoom = Math.min(camera.maxZoom, camera.zoom + 0.2);
+            renderMap();
+        });
+    }
+    
+    const zoomOutBtn = document.getElementById('zoomOutBtn');
+    if (zoomOutBtn) {
+        zoomOutBtn.addEventListener('click', () => {
+            camera.zoom = Math.max(camera.minZoom, camera.zoom - 0.2);
+            renderMap();
+        });
+    }
 }
 
 // Flag to track if unit is currently moving (prevents range updates during movement)
@@ -1403,13 +1728,14 @@ let isUnitMoving = false;
 // Store current path preview for line rendering
 let currentPathPreview = null;
 
-// Animate unit movement along a path
+// Animate unit movement along a path (PixiJS version)
 async function animateUnitMovement(unit, path) {
     if (!path || path.length < 2) {
         // No path or already at destination
         if (path && path.length > 0) {
             const finalTile = path[path.length - 1];
             moveUnit(unit, finalTile.x, finalTile.y);
+            updateUnitSprite(unit);
         }
         return Promise.resolve();
     }
@@ -1417,15 +1743,14 @@ async function animateUnitMovement(unit, path) {
     // Set flag to prevent range updates during movement
     isUnitMoving = true;
     
-    // Get the unit element from the starting position
-    const startTile = path[0];
-    let currentTileElement = document.querySelector(`[data-x="${startTile.x}"][data-y="${startTile.y}"]`);
-    
-    if (!currentTileElement) {
-        // If unit not at start position, move it there first
-        moveUnit(unit, startTile.x, startTile.y);
+    // Get unit sprite
+    const unitSpriteContainer = unitSpriteMap.get(unit);
+    if (!unitSpriteContainer) {
+        // Unit sprite doesn't exist, just move instantly
+        moveUnit(unit, path[path.length - 1].x, path[path.length - 1].y);
         renderMap();
-        currentTileElement = document.querySelector(`[data-x="${startTile.x}"][data-y="${startTile.y}"]`);
+        isUnitMoving = false;
+        return;
     }
     
     // Animate through each step of the path
@@ -1433,95 +1758,45 @@ async function animateUnitMovement(unit, path) {
         const currentTile = path[i - 1];
         const nextTile = path[i];
         
-        // Get current and next tile elements
-        currentTileElement = document.querySelector(`[data-x="${currentTile.x}"][data-y="${currentTile.y}"]`);
-        const nextTileElement = document.querySelector(`[data-x="${nextTile.x}"][data-y="${nextTile.y}"]`);
-        
-        if (!currentTileElement || !nextTileElement) {
-            // Fallback: just move instantly
-            moveUnit(unit, nextTile.x, nextTile.y);
-            continue;
-        }
-        
-        // Get unit container from current tile
-        let unitContainer = currentTileElement.querySelector('.unit-container');
-        if (!unitContainer) {
-            // Unit not found, just update position
-            moveUnit(unit, nextTile.x, nextTile.y);
-            renderMap();
-            continue;
-        }
-        
-        // Get unit element from container
-        let unitElement = unitContainer.querySelector('.unit-on-tile');
-        if (!unitElement) {
-            // Unit element not found, just update position
-            moveUnit(unit, nextTile.x, nextTile.y);
-            renderMap();
-            continue;
-        }
-        
-        // Calculate positions relative to map grid
-        const mapGrid = document.getElementById('mapGrid');
-        if (!mapGrid) {
-            moveUnit(unit, nextTile.x, nextTile.y);
-            continue;
-        }
-        
-        const currentRect = currentTileElement.getBoundingClientRect();
-        const nextRect = nextTileElement.getBoundingClientRect();
-        const gridRect = mapGrid.getBoundingClientRect();
-        
-        // Create animated unit container (clone entire container with HP bar)
-        const animatedUnit = unitContainer.cloneNode(true);
-        animatedUnit.style.position = 'fixed';
-        // Set explicit dimensions to match tile size for proper HP bar positioning
-        animatedUnit.style.width = currentRect.width + 'px';
-        animatedUnit.style.height = currentRect.height + 'px';
-        animatedUnit.style.left = (currentRect.left + currentRect.width / 2) + 'px';
-        animatedUnit.style.top = (currentRect.top + currentRect.height / 2) + 'px';
-        animatedUnit.style.transform = 'translate(-50%, -50%)';
-        animatedUnit.style.transition = 'left 0.15s ease, top 0.15s ease';
-        animatedUnit.style.zIndex = '1000';
-        animatedUnit.style.pointerEvents = 'none';
-        // Ensure container maintains relative positioning for HP bar
-        animatedUnit.style.display = 'flex';
-        animatedUnit.style.flexDirection = 'column';
-        animatedUnit.style.alignItems = 'center';
-        animatedUnit.style.justifyContent = 'center';
-        // Hide original unit container temporarily
-        unitContainer.style.opacity = '0';
-        
-        // Add to body for fixed positioning
-        document.body.appendChild(animatedUnit);
-        
         // Update unit position in data
         moveUnit(unit, nextTile.x, nextTile.y);
         
-        // Force reflow
-        void animatedUnit.offsetWidth;
+        // Animate sprite position
+        const startX = currentTile.x * TILE_SIZE;
+        const startY = currentTile.y * TILE_SIZE;
+        const endX = nextTile.x * TILE_SIZE;
+        const endY = nextTile.y * TILE_SIZE;
         
-        // Animate to next position
+        // Use PixiJS ticker for smooth animation
         await new Promise(resolve => {
-            // Only animate position, not dimensions (to prevent HP bar snapping)
-            animatedUnit.style.left = (nextRect.left + nextRect.width / 2) + 'px';
-            animatedUnit.style.top = (nextRect.top + nextRect.height / 2) + 'px';
+            const startTime = performance.now();
+            const duration = 150; // 150ms per step
             
-            animatedUnit.addEventListener('transitionend', () => {
-                animatedUnit.remove();
-                // Show unit in new position after render
-                setTimeout(() => {
-                    renderMap();
-                    const newUnitContainer = document.querySelector(`[data-x="${nextTile.x}"][data-y="${nextTile.y}"] .unit-container`);
-                    if (newUnitContainer) {
-                        newUnitContainer.style.opacity = '1';
-                    }
+            const animate = () => {
+                const elapsed = performance.now() - startTime;
+                const progress = Math.min(elapsed / duration, 1);
+                
+                // Ease function for smooth animation
+                const easeProgress = progress * (2 - progress);
+                
+                unitSpriteContainer.x = startX + (endX - startX) * easeProgress;
+                unitSpriteContainer.y = startY + (endY - startY) * easeProgress;
+                
+                if (progress < 1) {
+                    requestAnimationFrame(animate);
+                } else {
+                    // Animation complete
+                    unitSpriteContainer.x = endX;
+                    unitSpriteContainer.y = endY;
+                    updateUnitSprite(unit);
                     resolve();
-                }, 10);
-            }, { once: true });
+                }
+            };
+            
+            animate();
         });
         
-        // Small delay between steps for smoother animation
+        // Small delay between steps
         if (i < path.length - 1) {
             await new Promise(resolve => setTimeout(resolve, 25));
         }
@@ -1535,7 +1810,7 @@ async function animateUnitMovement(unit, path) {
 }
 
 // Start game when page loads
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
     // Initialize state machine phase
     if (typeof gameStateMachine !== 'undefined') {
         gameStateMachine.setPhase(PHASE_STATES.PLAYER_PHASE);
@@ -1543,5 +1818,5 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     
     initializeEventListeners();
-    initializeGame();
+    await initializeGame();
 });
