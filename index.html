@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fire Emblem Tactical Battle System</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="game-container">
+        <!-- Header Bar -->
+        <div class="header-bar">
+            <div class="turn-info">
+                <span class="turn-label">Turn</span>
+                <span class="turn-number" id="turnNumber">1</span>
+            </div>
+            <div class="phase-indicator" id="phaseIndicator">Player Phase</div>
+            <button class="btn btn-secondary btn-small" id="toggleGlobalEnemyRangesBtn">Show Enemy Threat</button>
+            <button class="btn btn-secondary btn-small" id="endTurnBtn">End Turn</button>
+        </div>
+
+        <!-- Main Game Area -->
+        <div class="main-game-area">
+            <!-- Map Container -->
+            <div class="map-container">
+                <div class="map-grid" id="mapGrid"></div>
+            </div>
+
+            <!-- Side Panel -->
+            <div class="side-panel">
+                <!-- Selected Unit Info -->
+                <div class="unit-info-panel" id="unitInfoPanel">
+                    <div class="panel-header">Unit Info</div>
+                    <div class="character-card compact" id="selectedUnitCard">
+                        <div class="character-name" id="selectedUnitName">Select a Unit</div>
+                        <div class="character-class" id="selectedUnitClass"></div>
+                        <div class="level-exp-display">
+                            <div class="level-display">
+                                <span class="stat-label">Level</span>
+                                <span class="stat-value" id="selectedUnitLevel">1</span>
+                            </div>
+                            <div class="exp-display">
+                                <span class="stat-label">EXP</span>
+                                <div class="exp-bar-compact">
+                                    <div class="exp-bar-fill-compact" id="selectedUnitEXPFill"></div>
+                                    <span class="exp-text-compact" id="selectedUnitEXPText">0/100</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="stats-compact">
+                            <div class="stat-item-compact">
+                                <span class="stat-label">HP</span>
+                                <div class="hp-bar-compact">
+                                    <div class="hp-bar-fill-compact" id="selectedUnitHPFill"></div>
+                                    <span class="hp-text-compact" id="selectedUnitHPText">0/0</span>
+                                </div>
+                            </div>
+                            <div class="stat-row-compact">
+                                <div class="stat-item-compact">
+                                    <span class="stat-label">STR</span>
+                                    <span class="stat-value" id="selectedUnitSTR">0</span>
+                                </div>
+                                <div class="stat-item-compact">
+                                    <span class="stat-label">DEF</span>
+                                    <span class="stat-value" id="selectedUnitDEF">0</span>
+                                </div>
+                            </div>
+                            <div class="stat-row-compact">
+                                <div class="stat-item-compact">
+                                    <span class="stat-label">SPD</span>
+                                    <span class="stat-value" id="selectedUnitSPD">0</span>
+                                </div>
+                                <div class="stat-item-compact">
+                                    <span class="stat-label">SKL</span>
+                                    <span class="stat-value" id="selectedUnitSKL">0</span>
+                                </div>
+                            </div>
+                            <div class="stat-row-compact">
+                                <div class="stat-item-compact">
+                                    <span class="stat-label">MOV</span>
+                                    <span class="stat-value" id="selectedUnitMOV">0</span>
+                                </div>
+                                <div class="stat-item-compact">
+                                    <span class="stat-label">LUK</span>
+                                    <span class="stat-value" id="selectedUnitLUK">0</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="weapon-display-compact" id="selectedUnitWeapon">
+                            <span class="weapon-icon">⚔️</span>
+                            <span class="weapon-type">-</span>
+                        </div>
+                    </div>
+
+                    <!-- Inventory -->
+                    <div class="inventory-panel" id="inventoryPanel">
+                        <div class="panel-header-small">Inventory</div>
+                        <div class="inventory-list" id="inventoryList">
+                            <div class="inventory-empty">No items</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Action Panel -->
+                <div class="action-panel" id="actionPanel" style="display: none;">
+                    <div class="panel-header">Actions</div>
+                    <div class="action-buttons-vertical">
+                        <button class="btn btn-primary btn-action" id="attackBtn">Attack</button>
+                        <button class="btn btn-secondary btn-action" id="itemBtn">Item</button>
+                        <button class="btn btn-secondary btn-action" id="waitBtn">Wait</button>
+                    </div>
+                </div>
+
+                <!-- Battle Log -->
+                <div class="battle-log" id="battleLog">
+                    <div class="panel-header">Battle Log</div>
+                    <div class="battle-log-content" id="battleLogContent">
+                        <div class="log-entry">Game begins!</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Battle Forecast Modal -->
+    <div class="modal-overlay" id="battleForecastModal" style="display: none;">
+        <div class="modal-content battle-forecast">
+            <h3 class="forecast-title">Battle Forecast</h3>
+            <div class="forecast-content" id="forecastContent"></div>
+            <div class="forecast-buttons">
+                <button class="btn btn-primary" id="confirmAttackBtn">Attack</button>
+                <button class="btn btn-secondary" id="cancelAttackBtn">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Battle Result Modal -->
+    <div class="modal-overlay" id="resultModal" style="display: none;">
+        <div class="modal-content">
+            <h2 class="result-title" id="resultTitle">Victory!</h2>
+            <p class="result-message" id="resultMessage"></p>
+            <button class="btn btn-primary" id="restartBtn">Restart Battle</button>
+        </div>
+    </div>
+
+    <!-- Level Up Modal -->
+    <div class="modal-overlay" id="levelUpModal" style="display: none;">
+        <div class="modal-content level-up">
+            <h2 class="level-up-title">Level Up!</h2>
+            <div class="level-up-unit-info">
+                <div class="level-up-name" id="levelUpName"></div>
+                <div class="level-up-class" id="levelUpClass"></div>
+                <div class="level-up-level">
+                    <span id="levelUpOldLevel"></span> → <span id="levelUpNewLevel"></span>
+                </div>
+            </div>
+            <div class="level-up-stats" id="levelUpStats">
+                <!-- Stat increases will be inserted here -->
+            </div>
+            <button class="btn btn-primary" id="closeLevelUpBtn">Continue</button>
+        </div>
+    </div>
+
+    <!-- Scripts -->
+    <script src="characters.js"></script>
+    <script src="items.js"></script>
+    <script src="map-sprites.js"></script>
+    <script src="map.js"></script>
+    <script src="state-machine.js"></script>
+    <script src="units.js"></script>
+    <script src="movement.js"></script>
+    <script src="range.js"></script>
+    <script src="battle-fe13.js"></script>
+    <script src="ai.js"></script>
+    <script src="turn-system.js"></script>
+    <script src="ui.js"></script>
+    <script src="game.js"></script>
+</body>
+</html>
