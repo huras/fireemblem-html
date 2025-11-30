@@ -1,6 +1,7 @@
 // Infinite procedural map system with chunk-based storage
 
-const CHUNK_SIZE = 16; // 16x16 tiles per chunk
+const CHUNK_SIZE = 8; // 8x8 tiles per chunk
+const BOARD_TILE_SIZE = 5; // 5x5 chunks = 1 board tile (40x40 tiles)
 const MAX_LOADED_CHUNKS = 100; // Maximum chunks to keep in memory
 const CHUNK_UNLOAD_DISTANCE = 3; // Unload chunks beyond this distance from viewport
 
@@ -258,6 +259,54 @@ function getChunkKey(chunkX, chunkY) {
     return `${chunkX},${chunkY}`;
 }
 
+// Board tile coordinate system (5x5 chunks = 1 board tile)
+// Board tiles contain biome information for generation
+
+// Get board tile coordinates from world coordinates
+function worldToBoardTileCoords(worldX, worldY) {
+    const chunkX = Math.floor(worldX / CHUNK_SIZE);
+    const chunkY = Math.floor(worldY / CHUNK_SIZE);
+    const boardTileX = Math.floor(chunkX / BOARD_TILE_SIZE);
+    const boardTileY = Math.floor(chunkY / BOARD_TILE_SIZE);
+    return { boardTileX, boardTileY };
+}
+
+// Get board tile coordinates from chunk coordinates
+function chunkToBoardTileCoords(chunkX, chunkY) {
+    const boardTileX = Math.floor(chunkX / BOARD_TILE_SIZE);
+    const boardTileY = Math.floor(chunkY / BOARD_TILE_SIZE);
+    return { boardTileX, boardTileY };
+}
+
+// Get board tile key string
+function getBoardTileKey(boardTileX, boardTileY) {
+    return `${boardTileX},${boardTileY}`;
+}
+
+// Board tile storage (biome information)
+let boardTileMap = new Map();
+
+// Get or generate board tile
+function getBoardTile(boardTileX, boardTileY) {
+    const key = getBoardTileKey(boardTileX, boardTileY);
+    
+    if (boardTileMap.has(key)) {
+        return boardTileMap.get(key);
+    }
+    
+    // Generate new board tile with biome
+    const boardTile = {
+        boardTileX,
+        boardTileY,
+        biome: getBiomeForBoardTile(boardTileX, boardTileY),
+        generated: true,
+        lastAccessed: Date.now()
+    };
+    
+    boardTileMap.set(key, boardTile);
+    return boardTile;
+}
+
 // Track biome chunk counts
 const biomeChunkCounts = new Map();
 const MAX_CHUNKS_PER_BIOME = 144;
@@ -285,13 +334,13 @@ function isBiomeAtMax(biomeType) {
     return getBiomeCount(biomeType) >= MAX_CHUNKS_PER_BIOME;
 }
 
-// Get biome for a chunk based on noise
-function getBiomeForChunk(chunkX, chunkY) {
-    // Use noise at chunk coordinates with different seed for biome determination
+// Get biome for a board tile based on noise (biome generation at board tile level)
+function getBiomeForBoardTile(boardTileX, boardTileY) {
+    // Use noise at board tile coordinates with different seed for biome determination
     // Use lower frequency for smoother biome transitions
     const biomeNoise = fbm(
-        chunkX * 0.1 + BIOME_SEED_X,
-        chunkY * 0.1 + BIOME_SEED_Y,
+        boardTileX * 0.1 + BIOME_SEED_X,
+        boardTileY * 0.1 + BIOME_SEED_Y,
         2, // Fewer octaves for smoother transitions
         0.08, // Lower frequency for larger biome regions
         1.0
@@ -350,6 +399,13 @@ function getBiomeForChunk(chunkX, chunkY) {
     }
     
     return preferredBiome;
+}
+
+// Get biome for a chunk based on its board tile (legacy function, now uses board tile)
+function getBiomeForChunk(chunkX, chunkY) {
+    const { boardTileX, boardTileY } = chunkToBoardTileCoords(chunkX, chunkY);
+    const boardTile = getBoardTile(boardTileX, boardTileY);
+    return boardTile.biome;
 }
 
 // Create biome-specific terrain generation config
@@ -421,8 +477,10 @@ function generateChunk(chunkX, chunkY) {
         return chunkMap.get(chunkKey);
     }
     
-    // Determine biome for this chunk
-    const biomeType = getBiomeForChunk(chunkX, chunkY);
+    // Get biome from board tile (biome generation at board tile level)
+    const { boardTileX, boardTileY } = chunkToBoardTileCoords(chunkX, chunkY);
+    const boardTile = getBoardTile(boardTileX, boardTileY);
+    const biomeType = boardTile.biome;
     
     // Increment biome count
     incrementBiomeCount(biomeType);
@@ -470,6 +528,12 @@ function generateChunk(chunkX, chunkY) {
                 rangeOverlay: false,
                 enemyRangeOverlay: false,
                 globalEnemyRangeOverlay: false,
+                // New overlay flags for new color system
+                movePreviewOverlay: false,      // Blue - preview move range on hover
+                moveConfirmedOverlay: false,     // Green - confirmed move range after selection
+                attackPreviewOverlay: false,    // Red - preview attack range on hover
+                attackConfirmedOverlay: false, // Orange - confirmed attack range after selection
+                enemyMoveOverlay: false,        // Brown - enemy movement range
                 hovered: false,
                 selected: false,
                 pathPreview: false
@@ -685,6 +749,12 @@ function clearOverlays() {
                 if (tile) {
                     tile.movementOverlay = false;
                     tile.rangeOverlay = false;
+                    // Clear new overlay types
+                    tile.movePreviewOverlay = false;
+                    tile.moveConfirmedOverlay = false;
+                    tile.attackPreviewOverlay = false;
+                    tile.attackConfirmedOverlay = false;
+                    tile.enemyMoveOverlay = false;
                     // Don't clear enemyRangeOverlay if an enemy is selected for range display
                     if (!preserveEnemyRanges) {
                         tile.enemyRangeOverlay = false;
@@ -768,6 +838,76 @@ function clearRangeOverlay() {
     }
 }
 
+// Clear move preview overlay (blue)
+function clearMovePreview() {
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.movePreviewOverlay = false;
+                }
+            }
+        }
+    }
+}
+
+// Clear move confirmed overlay (green)
+function clearMoveConfirmed() {
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.moveConfirmedOverlay = false;
+                }
+            }
+        }
+    }
+}
+
+// Clear attack preview overlay (red)
+function clearAttackPreview() {
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.attackPreviewOverlay = false;
+                }
+            }
+        }
+    }
+}
+
+// Clear attack confirmed overlay (orange)
+function clearAttackConfirmed() {
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.attackConfirmedOverlay = false;
+                }
+            }
+        }
+    }
+}
+
+// Clear enemy move overlay (brown)
+function clearEnemyMoveOverlay() {
+    for (const chunk of chunkMap.values()) {
+        for (let y = 0; y < CHUNK_SIZE; y++) {
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                const tile = chunk.tiles[y][x];
+                if (tile) {
+                    tile.enemyMoveOverlay = false;
+                }
+            }
+        }
+    }
+}
+
 // Get adjacent tiles
 function getAdjacentTiles(worldX, worldY) {
     const adjacent = [];
@@ -799,6 +939,7 @@ function getDistance(x1, y1, x2, y2) {
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         CHUNK_SIZE,
+        BOARD_TILE_SIZE,
         TERRAIN_TYPES,
         TERRAIN_DATA,
         initializeMap,
@@ -820,6 +961,11 @@ if (typeof module !== 'undefined' && module.exports) {
         getChunk,
         generateChunk,
         unloadDistantChunks,
-        chunkMap
+        chunkMap,
+        // Board tile functions
+        worldToBoardTileCoords,
+        chunkToBoardTileCoords,
+        getBoardTile,
+        boardTileMap
     };
 }

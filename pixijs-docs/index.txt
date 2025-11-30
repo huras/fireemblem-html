@@ -1,0 +1,4 @@
+/llms.txt - An index of available documentation files
+/llms-full.txt - Complete PixiJS API documentation including all classes, methods, and examples
+/llms-medium.txt - Compressed documentation optimized for medium context windows
+These files are automatically generated and updated daily from our TypeScript definition files and documentation sources.

@@ -9,6 +9,30 @@ let activeSprites = new Map(); // Map of world coordinates to sprites
 let overlayGraphics = new Map(); // Map of overlay types to Graphics objects
 let unitSprites = new Map(); // Map of units to their sprites
 
+// Hierarchical image cache system
+let chunkImageCache = new Map(); // "chunkX,chunkY" -> RenderTexture
+let boardTileImageCache = new Map(); // "boardTileX,boardTileY" -> RenderTexture
+let boardAreaImageCache = new Map(); // "boardAreaX,boardAreaY" -> RenderTexture
+let boardImageCache = new Map(); // "boardX,boardY" -> RenderTexture
+
+// Cache size limits
+const MAX_CHUNK_IMAGES = 100;
+const MAX_BOARD_TILE_IMAGES = 50;
+const MAX_BOARD_AREA_IMAGES = 25;
+const MAX_BOARD_IMAGES = 10;
+
+// Containers for hierarchical rendering
+let chunkImageContainer = null;
+let boardTileImageContainer = null;
+let boardAreaImageContainer = null;
+let boardImageContainer = null;
+
+// Active sprite maps for each level
+let activeChunkImages = new Map(); // "chunkX,chunkY" -> Sprite
+let activeBoardTileImages = new Map(); // "boardTileX,boardTileY" -> Sprite
+let activeBoardAreaImages = new Map(); // "boardAreaX,boardAreaY" -> Sprite
+let activeBoardImages = new Map(); // "boardX,boardY" -> Sprite
+
 // Initialize PixiJS Application
 async function initializePixiJS() {
     const mapContainerElement = document.querySelector('.map-container');
@@ -57,6 +81,9 @@ async function initializePixiJS() {
     initializeOverlayContainer();
     initializeUnitContainer();
     initializeParticleContainer();
+    
+    // Initialize hierarchical image containers
+    initializeHierarchicalContainers();
 
     // Load terrain textures
     await loadTerrainTextures();
@@ -426,6 +453,389 @@ function removeTileSprite(worldX, worldY) {
     }
 }
 
+// Get rendering level based on zoom
+// Returns: 0 = tiles, 1 = chunks, 2 = board tiles, 3 = board areas, 4 = boards
+function getRenderingLevel(zoom) {
+    if (zoom >= 0.5) return 0; // Individual tiles
+    if (zoom >= 0.25) return 1; // Chunk images (16x16 tiles)
+    if (zoom >= 0.125) return 2; // Board tile images (3x3 chunks = 48x48 tiles)
+    if (zoom >= 0.0625) return 3; // Board area images (3x3 board tiles = 144x144 tiles)
+    return 4; // Board images (3x3 board areas = 432x432 tiles)
+}
+
+// Get size in tiles for a given level
+function getLevelSize(level) {
+    switch (level) {
+        case 0: return 1; // Individual tile
+        case 1: return 16; // Chunk (16x16 tiles)
+        case 2: return 48; // Board tile (3x3 chunks)
+        case 3: return 144; // Board area (3x3 board tiles)
+        case 4: return 432; // Board (3x3 board areas)
+        default: return 1;
+    }
+}
+
+// Convert world coordinates to chunk coordinates
+function worldToChunkCoords(worldX, worldY) {
+    if (typeof getChunkCoords !== 'undefined') {
+        return getChunkCoords(worldX, worldY);
+    }
+    return {
+        chunkX: Math.floor(worldX / 16),
+        chunkY: Math.floor(worldY / 16)
+    };
+}
+
+// Convert world coordinates to board tile coordinates (48x48 tiles)
+function worldToBoardTileCoords(worldX, worldY) {
+    return {
+        boardTileX: Math.floor(worldX / 48),
+        boardTileY: Math.floor(worldY / 48)
+    };
+}
+
+// Convert world coordinates to board area coordinates (144x144 tiles)
+function worldToBoardAreaCoords(worldX, worldY) {
+    return {
+        boardAreaX: Math.floor(worldX / 144),
+        boardAreaY: Math.floor(worldY / 144)
+    };
+}
+
+// Convert world coordinates to board coordinates (432x432 tiles)
+function worldToBoardCoords(worldX, worldY) {
+    return {
+        boardX: Math.floor(worldX / 432),
+        boardY: Math.floor(worldY / 432)
+    };
+}
+
+// Initialize hierarchical image containers
+function initializeHierarchicalContainers() {
+    if (!pixiMapContainer) return;
+    
+    // Chunk image container
+    if (!chunkImageContainer) {
+        chunkImageContainer = new PIXI.Container();
+        chunkImageContainer.zIndex = 0; // Below tiles
+        chunkImageContainer.sortableChildren = true;
+        pixiMapContainer.addChild(chunkImageContainer);
+    }
+    
+    // Board tile image container
+    if (!boardTileImageContainer) {
+        boardTileImageContainer = new PIXI.Container();
+        boardTileImageContainer.zIndex = 0;
+        boardTileImageContainer.sortableChildren = true;
+        pixiMapContainer.addChild(boardTileImageContainer);
+    }
+    
+    // Board area image container
+    if (!boardAreaImageContainer) {
+        boardAreaImageContainer = new PIXI.Container();
+        boardAreaImageContainer.zIndex = 0;
+        boardAreaImageContainer.sortableChildren = true;
+        pixiMapContainer.addChild(boardAreaImageContainer);
+    }
+    
+    // Board image container
+    if (!boardImageContainer) {
+        boardImageContainer = new PIXI.Container();
+        boardImageContainer.zIndex = 0;
+        boardImageContainer.sortableChildren = true;
+        pixiMapContainer.addChild(boardImageContainer);
+    }
+}
+
+// Generate chunk image (16x16 tiles) as RenderTexture
+function generateChunkImage(chunkX, chunkY) {
+    const cacheKey = `${chunkX},${chunkY}`;
+    
+    // Check cache first
+    if (chunkImageCache.has(cacheKey)) {
+        return chunkImageCache.get(cacheKey);
+    }
+    
+    if (!pixiApp || !pixiApp.renderer) {
+        console.warn('PixiJS not initialized for chunk image generation');
+        return null;
+    }
+    
+    // Get the chunk
+    const chunk = typeof getChunk !== 'undefined' ? getChunk(chunkX, chunkY) : null;
+    if (!chunk) {
+        console.warn(`Failed to get chunk (${chunkX}, ${chunkY}) for chunk image`);
+        return null;
+    }
+    
+    // Create temporary container for rendering
+    const tempContainer = new PIXI.Container();
+    
+    // Render all tiles in the chunk
+    for (let localY = 0; localY < 16; localY++) {
+        for (let localX = 0; localX < 16; localX++) {
+            const tile = chunk.tiles[localY][localX];
+            if (!tile) continue;
+            
+            // Calculate position within chunk image
+            const imageX = localX * TILE_SIZE;
+            const imageY = localY * TILE_SIZE;
+            
+            // Get biome tint
+            const biomeType = tile.biome || (typeof BIOME_TYPES !== 'undefined' ? BIOME_TYPES.PLAINS : 'plains');
+            const biomeTint = (typeof BIOME_CONFIG !== 'undefined' && BIOME_CONFIG[biomeType]) 
+                ? BIOME_CONFIG[biomeType].tintColor 
+                : 0xFFFFFF;
+            
+            // Create sprite for this tile
+            const texture = terrainTextures[tile.terrain];
+            if (!texture) continue;
+            
+            const sprite = new PIXI.Sprite(texture);
+            sprite.x = imageX;
+            sprite.y = imageY;
+            sprite.width = TILE_SIZE;
+            sprite.height = TILE_SIZE;
+            sprite.tint = biomeTint;
+            tempContainer.addChild(sprite);
+        }
+    }
+    
+    // Check if we have any sprites to render
+    if (tempContainer.children.length === 0) {
+        console.warn(`No tiles to render for chunk image ${cacheKey}`);
+        tempContainer.destroy({ children: true });
+        return null;
+    }
+    
+    // Create RenderTexture with proper dimensions
+    const textureWidth = 16 * TILE_SIZE;
+    const textureHeight = 16 * TILE_SIZE;
+    const renderTexture = PIXI.RenderTexture.create({
+        width: textureWidth,
+        height: textureHeight,
+        resolution: pixiApp.renderer.resolution || 1
+    });
+    
+    // Render container to texture
+    pixiApp.renderer.render(tempContainer, { renderTexture });
+    
+    // Clean up temporary container
+    tempContainer.destroy({ children: true });
+    
+    // Cache the texture
+    chunkImageCache.set(cacheKey, renderTexture);
+    
+    return renderTexture;
+}
+
+// Generate board tile image (3x3 chunks = 48x48 tiles) as RenderTexture
+function generateBoardTileImage(boardTileX, boardTileY) {
+    const cacheKey = `${boardTileX},${boardTileY}`;
+    
+    // Check cache first
+    if (boardTileImageCache.has(cacheKey)) {
+        return boardTileImageCache.get(cacheKey);
+    }
+    
+    if (!pixiApp || !pixiApp.renderer) {
+        console.warn('PixiJS not initialized for board tile image generation');
+        return null;
+    }
+    
+    // Create temporary container for rendering
+    const tempContainer = new PIXI.Container();
+    
+    // Render 3x3 chunks (each chunk is 16x16 tiles)
+    for (let chunkOffsetY = 0; chunkOffsetY < 3; chunkOffsetY++) {
+        for (let chunkOffsetX = 0; chunkOffsetX < 3; chunkOffsetX++) {
+            const chunkX = boardTileX * 3 + chunkOffsetX;
+            const chunkY = boardTileY * 3 + chunkOffsetY;
+            
+            // Get or generate chunk image
+            const chunkImage = generateChunkImage(chunkX, chunkY);
+            if (!chunkImage) continue;
+            
+            // Create sprite from chunk image
+            const chunkSprite = new PIXI.Sprite(chunkImage);
+            chunkSprite.x = chunkOffsetX * 16 * TILE_SIZE;
+            chunkSprite.y = chunkOffsetY * 16 * TILE_SIZE;
+            tempContainer.addChild(chunkSprite);
+        }
+    }
+    
+    // Check if we have any sprites to render
+    if (tempContainer.children.length === 0) {
+        console.warn(`No chunks to render for board tile image ${cacheKey}`);
+        tempContainer.destroy({ children: true });
+        return null;
+    }
+    
+    // Create RenderTexture with proper dimensions (48x48 tiles)
+    const textureWidth = 48 * TILE_SIZE;
+    const textureHeight = 48 * TILE_SIZE;
+    const renderTexture = PIXI.RenderTexture.create({
+        width: textureWidth,
+        height: textureHeight,
+        resolution: pixiApp.renderer.resolution || 1
+    });
+    
+    // Render container to texture
+    pixiApp.renderer.render(tempContainer, { renderTexture });
+    
+    // Clean up temporary container
+    tempContainer.destroy({ children: true });
+    
+    // Cache the texture with LRU eviction
+    if (boardTileImageCache.size >= MAX_BOARD_TILE_IMAGES) {
+        const firstKey = boardTileImageCache.keys().next().value;
+        const oldTexture = boardTileImageCache.get(firstKey);
+        if (oldTexture) oldTexture.destroy();
+        boardTileImageCache.delete(firstKey);
+    }
+    boardTileImageCache.set(cacheKey, renderTexture);
+    
+    return renderTexture;
+}
+
+// Generate board area image (3x3 board tiles = 144x144 tiles) as RenderTexture
+function generateBoardAreaImage(boardAreaX, boardAreaY) {
+    const cacheKey = `${boardAreaX},${boardAreaY}`;
+    
+    // Check cache first
+    if (boardAreaImageCache.has(cacheKey)) {
+        return boardAreaImageCache.get(cacheKey);
+    }
+    
+    if (!pixiApp || !pixiApp.renderer) {
+        console.warn('PixiJS not initialized for board area image generation');
+        return null;
+    }
+    
+    // Create temporary container for rendering
+    const tempContainer = new PIXI.Container();
+    
+    // Render 3x3 board tiles (each board tile is 48x48 tiles)
+    for (let boardTileOffsetY = 0; boardTileOffsetY < 3; boardTileOffsetY++) {
+        for (let boardTileOffsetX = 0; boardTileOffsetX < 3; boardTileOffsetX++) {
+            const boardTileX = boardAreaX * 3 + boardTileOffsetX;
+            const boardTileY = boardAreaY * 3 + boardTileOffsetY;
+            
+            // Get or generate board tile image
+            const boardTileImage = generateBoardTileImage(boardTileX, boardTileY);
+            if (!boardTileImage) continue;
+            
+            // Create sprite from board tile image
+            const boardTileSprite = new PIXI.Sprite(boardTileImage);
+            boardTileSprite.x = boardTileOffsetX * 48 * TILE_SIZE;
+            boardTileSprite.y = boardTileOffsetY * 48 * TILE_SIZE;
+            tempContainer.addChild(boardTileSprite);
+        }
+    }
+    
+    // Check if we have any sprites to render
+    if (tempContainer.children.length === 0) {
+        console.warn(`No board tiles to render for board area image ${cacheKey}`);
+        tempContainer.destroy({ children: true });
+        return null;
+    }
+    
+    // Create RenderTexture with proper dimensions (144x144 tiles)
+    const textureWidth = 144 * TILE_SIZE;
+    const textureHeight = 144 * TILE_SIZE;
+    const renderTexture = PIXI.RenderTexture.create({
+        width: textureWidth,
+        height: textureHeight,
+        resolution: pixiApp.renderer.resolution || 1
+    });
+    
+    // Render container to texture
+    pixiApp.renderer.render(tempContainer, { renderTexture });
+    
+    // Clean up temporary container
+    tempContainer.destroy({ children: true });
+    
+    // Cache the texture with LRU eviction
+    if (boardAreaImageCache.size >= MAX_BOARD_AREA_IMAGES) {
+        const firstKey = boardAreaImageCache.keys().next().value;
+        const oldTexture = boardAreaImageCache.get(firstKey);
+        if (oldTexture) oldTexture.destroy();
+        boardAreaImageCache.delete(firstKey);
+    }
+    boardAreaImageCache.set(cacheKey, renderTexture);
+    
+    return renderTexture;
+}
+
+// Generate board image (3x3 board areas = 432x432 tiles) as RenderTexture
+function generateBoardImage(boardX, boardY) {
+    const cacheKey = `${boardX},${boardY}`;
+    
+    // Check cache first
+    if (boardImageCache.has(cacheKey)) {
+        return boardImageCache.get(cacheKey);
+    }
+    
+    if (!pixiApp || !pixiApp.renderer) {
+        console.warn('PixiJS not initialized for board image generation');
+        return null;
+    }
+    
+    // Create temporary container for rendering
+    const tempContainer = new PIXI.Container();
+    
+    // Render 3x3 board areas (each board area is 144x144 tiles)
+    for (let boardAreaOffsetY = 0; boardAreaOffsetY < 3; boardAreaOffsetY++) {
+        for (let boardAreaOffsetX = 0; boardAreaOffsetX < 3; boardAreaOffsetX++) {
+            const boardAreaX = boardX * 3 + boardAreaOffsetX;
+            const boardAreaY = boardY * 3 + boardAreaOffsetY;
+            
+            // Get or generate board area image
+            const boardAreaImage = generateBoardAreaImage(boardAreaX, boardAreaY);
+            if (!boardAreaImage) continue;
+            
+            // Create sprite from board area image
+            const boardAreaSprite = new PIXI.Sprite(boardAreaImage);
+            boardAreaSprite.x = boardAreaOffsetX * 144 * TILE_SIZE;
+            boardAreaSprite.y = boardAreaOffsetY * 144 * TILE_SIZE;
+            tempContainer.addChild(boardAreaSprite);
+        }
+    }
+    
+    // Check if we have any sprites to render
+    if (tempContainer.children.length === 0) {
+        console.warn(`No board areas to render for board image ${cacheKey}`);
+        tempContainer.destroy({ children: true });
+        return null;
+    }
+    
+    // Create RenderTexture with proper dimensions (432x432 tiles)
+    const textureWidth = 432 * TILE_SIZE;
+    const textureHeight = 432 * TILE_SIZE;
+    const renderTexture = PIXI.RenderTexture.create({
+        width: textureWidth,
+        height: textureHeight,
+        resolution: pixiApp.renderer.resolution || 1
+    });
+    
+    // Render container to texture
+    pixiApp.renderer.render(tempContainer, { renderTexture });
+    
+    // Clean up temporary container
+    tempContainer.destroy({ children: true });
+    
+    // Cache the texture with LRU eviction
+    if (boardImageCache.size >= MAX_BOARD_IMAGES) {
+        const firstKey = boardImageCache.keys().next().value;
+        const oldTexture = boardImageCache.get(firstKey);
+        if (oldTexture) oldTexture.destroy();
+        boardImageCache.delete(firstKey);
+    }
+    boardImageCache.set(cacheKey, renderTexture);
+    
+    return renderTexture;
+}
+
 // Update camera transform
 function updateCameraTransform() {
     const pixiApp = window.pixiApp;
@@ -501,12 +911,14 @@ function clearAllOverlays() {
     // Note: path preview is NOT cleared here - it's managed separately
 }
 
-// Render overlay for a tile
+// Render overlay for a tile with precedence system
+// Precedence: 1. Walkable move (green/blue) - highest, 2. Attack range (orange/red/purple), 3. No highlight
 function renderTileOverlay(worldX, worldY, tile) {
     const key = `${worldX},${worldY}`;
     
     // Remove existing overlays for this tile
-    ['movement', 'range', 'enemyRange', 'globalEnemyRange'].forEach(type => {
+    ['movement', 'range', 'enemyRange', 'globalEnemyRange', 'movePreview', 'moveConfirmed', 
+     'attackPreview', 'attackConfirmed', 'enemyMove'].forEach(type => {
         const overlayKey = `${key},${type}`;
         if (overlayGraphicsMap.has(overlayKey)) {
             const graphics = overlayGraphicsMap.get(overlayKey);
@@ -515,38 +927,82 @@ function renderTileOverlay(worldX, worldY, tile) {
         }
     });
     
-    // Draw movement overlay (blue)
-    if (tile.movementOverlay) {
+    // PRIORITY 1: Walkable move overlays (highest precedence)
+    // Check confirmed move first (green), then preview (blue), then legacy movement overlay
+    if (tile.moveConfirmedOverlay) {
+        // Green - confirmed move range after selection
+        const graphics = getOverlayGraphics(worldX, worldY, 'moveConfirmed');
+        graphics.clear();
+        graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.fill({ color: 0x10B981, alpha: 0.4 });
+        graphics.stroke({ color: 0x10B981, width: 2, alpha: 0.6 });
+        graphics.visible = true;
+        return; // Highest priority, stop here
+    } else if (tile.movePreviewOverlay) {
+        // Blue - preview move range on hover
+        const graphics = getOverlayGraphics(worldX, worldY, 'movePreview');
+        graphics.clear();
+        graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.fill({ color: 0x3B82F6, alpha: 0.4 });
+        graphics.stroke({ color: 0x3B82F6, width: 2, alpha: 0.6 });
+        graphics.visible = true;
+        return; // Highest priority, stop here
+    } else if (tile.movementOverlay) {
+        // Legacy blue movement overlay
         const graphics = getOverlayGraphics(worldX, worldY, 'movement');
         graphics.clear();
         graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
         graphics.fill({ color: 0x3B82F6, alpha: 0.4 });
         graphics.stroke({ color: 0x3B82F6, width: 2, alpha: 0.6 });
         graphics.visible = true;
+        return; // Highest priority, stop here
+    } else if (tile.enemyMoveOverlay) {
+        // Brown - enemy movement range
+        const graphics = getOverlayGraphics(worldX, worldY, 'enemyMove');
+        graphics.clear();
+        graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.fill({ color: 0x92400E, alpha: 0.4 });
+        graphics.stroke({ color: 0x92400E, width: 2, alpha: 0.6 });
+        graphics.visible = true;
+        return; // Highest priority, stop here
     }
     
-    // Draw range overlay (red)
-    if (tile.rangeOverlay) {
+    // PRIORITY 2: Attack range overlays (only if not walkable)
+    // Check confirmed attack first (orange), then preview (red), then legacy range overlay
+    if (tile.attackConfirmedOverlay) {
+        // Orange - confirmed attack range after selection
+        const graphics = getOverlayGraphics(worldX, worldY, 'attackConfirmed');
+        graphics.clear();
+        graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.fill({ color: 0xF97316, alpha: 0.4 });
+        graphics.stroke({ color: 0xF97316, width: 2, alpha: 0.6 });
+        graphics.visible = true;
+    } else if (tile.attackPreviewOverlay) {
+        // Red - preview attack range on hover
+        const graphics = getOverlayGraphics(worldX, worldY, 'attackPreview');
+        graphics.clear();
+        graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
+        graphics.fill({ color: 0xEF4444, alpha: 0.4 });
+        graphics.stroke({ color: 0xEF4444, width: 2, alpha: 0.6 });
+        graphics.visible = true;
+    } else if (tile.rangeOverlay) {
+        // Legacy red range overlay
         const graphics = getOverlayGraphics(worldX, worldY, 'range');
         graphics.clear();
         graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
         graphics.fill({ color: 0xEF4444, alpha: 0.4 });
         graphics.stroke({ color: 0xEF4444, width: 2, alpha: 0.6 });
         graphics.visible = true;
-    }
-    
-    // Draw enemy range overlay (purple)
-    if (tile.enemyRangeOverlay) {
+    } else if (tile.enemyRangeOverlay) {
+        // Purple - enemy attack range
         const graphics = getOverlayGraphics(worldX, worldY, 'enemyRange');
         graphics.clear();
         graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
         graphics.fill({ color: 0xA855F7, alpha: 0.4 });
         graphics.stroke({ color: 0xA855F7, width: 2, alpha: 0.6 });
         graphics.visible = true;
-    }
-    
-    // Draw global enemy range overlay (pink)
-    if (tile.globalEnemyRangeOverlay) {
+    } else if (tile.globalEnemyRangeOverlay) {
+        // Pink - global enemy threat range
         const graphics = getOverlayGraphics(worldX, worldY, 'globalEnemyRange');
         graphics.clear();
         graphics.rect(0, 0, TILE_SIZE, TILE_SIZE);
@@ -587,14 +1043,39 @@ function getUnitEmoji(unit) {
 
 // Create or update unit sprite
 function createUnitSprite(unit) {
+    // Check if sprite already exists
     if (unitSpriteMap.has(unit)) {
-        return unitSpriteMap.get(unit);
+        const existingContainer = unitSpriteMap.get(unit);
+        // Ensure it's properly added to container and interactive
+        if (existingContainer.parent !== unitContainer) {
+            if (existingContainer.parent) {
+                existingContainer.parent.removeChild(existingContainer);
+            }
+            unitContainer.addChild(existingContainer);
+        }
+        // Ensure interactivity is enabled
+        existingContainer.eventMode = 'static';
+        existingContainer.cursor = 'pointer';
+        // Re-attach click handler if missing
+        if (!existingContainer._clickHandlerAttached) {
+            existingContainer.on('pointerdown', (event) => {
+                event.stopPropagation();
+                // Click on unit = click on tile at unit's position
+                if (typeof handleTileClickPixi !== 'undefined') {
+                    handleTileClickPixi(unit.x, unit.y);
+                }
+            });
+            existingContainer._clickHandlerAttached = true;
+        }
+        return existingContainer;
     }
     
     // Create container for unit (sprite + HP bar)
     const unitSpriteContainer = new PIXI.Container();
     unitSpriteContainer.x = unit.x * TILE_SIZE;
     unitSpriteContainer.y = unit.y * TILE_SIZE;
+    unitSpriteContainer.eventMode = 'static'; // Enable interactivity
+    unitSpriteContainer.cursor = 'pointer';
     
     // Create unit icon using emoji text
     const unitEmoji = getUnitEmoji(unit);
@@ -629,6 +1110,16 @@ function createUnitSprite(unit) {
     unitSpriteContainer.hpBarFill = hpBarFill;
     unitSpriteContainer.baseTint = unit.isPlayer ? 0x3B82F6 : 0xEF4444; // Store base tint
     
+    // Attach click handler
+    unitSpriteContainer.on('pointerdown', (event) => {
+        event.stopPropagation();
+        // Click on unit = click on tile at unit's position
+        if (typeof handleTileClickPixi !== 'undefined') {
+            handleTileClickPixi(unit.x, unit.y);
+        }
+    });
+    unitSpriteContainer._clickHandlerAttached = true;
+    
     unitContainer.addChild(unitSpriteContainer);
     unitSpriteMap.set(unit, unitSpriteContainer);
     
@@ -641,6 +1132,16 @@ function createUnitSprite(unit) {
 function updateUnitSprite(unit) {
     const unitSpriteContainer = unitSpriteMap.get(unit);
     if (!unitSpriteContainer) return;
+    
+    // Hide units when zoom < 0.2 (20%)
+    const currentZoom = (typeof camera !== 'undefined' && camera.zoom) ? camera.zoom : 1.0;
+    if (currentZoom < 0.2) {
+        unitSpriteContainer.visible = false;
+        return;
+    }
+    
+    // Show units when zoom >= 0.2
+    unitSpriteContainer.visible = true;
     
     // Update position
     unitSpriteContainer.x = unit.x * TILE_SIZE;

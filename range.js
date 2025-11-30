@@ -50,6 +50,32 @@ function getAttackRangeFromReachableTiles(unit, range = 1) {
     });
 }
 
+// Get post-move attack tiles (attack range from all reachable positions)
+// This is a convenience function that takes moveRangeTiles as a Set of keys
+function getPostMoveAttackTiles(unit, moveRangeTiles, range = 1) {
+    const allAttackableTiles = new Set();
+    
+    // Convert moveRangeTiles Set to array of {x, y} objects
+    const reachableTiles = Array.from(moveRangeTiles).map(key => {
+        const [x, y] = key.split(',').map(Number);
+        return { x, y };
+    });
+    
+    // Include the unit's current position
+    reachableTiles.push({ x: unit.x, y: unit.y });
+    
+    // For each reachable tile, calculate attack range from that position
+    reachableTiles.forEach(reachableTile => {
+        const attackTiles = getAttackRangeFromPosition(reachableTile.x, reachableTile.y, range);
+        attackTiles.forEach(tile => {
+            allAttackableTiles.add(`${tile.x},${tile.y}`);
+        });
+    });
+    
+    // Return as Set of keys for consistency with state machine
+    return allAttackableTiles;
+}
+
 // Get attack range from a specific position
 function getAttackRangeFromPosition(x, y, range = 1) {
     const rangeTiles = [];

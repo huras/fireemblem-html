@@ -768,3 +768,507 @@ function hideLevelUpModal() {
         modal.style.display = 'none';
     }
 }
+
+// ============================================================================
+// Action Menu System
+// ============================================================================
+
+// Build action menu options based on unit and state
+function buildActionMenuOptions(unit, state) {
+    const options = [];
+    
+    if (!unit) return options;
+    
+    // Check if enemy is in attack range (from current position or any reachable position)
+    const hasEnemyInRange = (() => {
+        if (typeof getWeaponRange !== 'undefined' && typeof getAttackRangeFromReachableTiles !== 'undefined') {
+            const weaponRange = getWeaponRange(unit);
+            const attackTiles = getAttackRangeFromReachableTiles(unit, weaponRange);
+            return attackTiles.some(t => {
+                const tile = typeof getTile !== 'undefined' ? getTile(t.x, t.y) : null;
+                return tile && tile.unit && !tile.unit.isPlayer && tile.unit.currentHP > 0;
+            });
+        }
+        return false;
+    })();
+    
+    if (hasEnemyInRange) {
+        options.push({ id: 'attack', label: 'Attack', icon: '⚔️' });
+    }
+    
+    // Check if another unit is adjacent for trade/pair up
+    const hasAdjacentUnit = (() => {
+        const playerUnits = typeof getPlayerUnits !== 'undefined' ? getPlayerUnits() : [];
+        return playerUnits.some(u => {
+            if (u === unit || u.currentHP <= 0) return false;
+            if (typeof areUnitsAdjacent !== 'undefined') {
+                return areUnitsAdjacent(unit, u);
+            }
+            const distance = typeof getDistance !== 'undefined'
+                ? getDistance(unit.x, unit.y, u.x, u.y)
+                : Math.abs(unit.x - u.x) + Math.abs(unit.y - u.y);
+            return distance === 1;
+        });
+    })();
+    
+    if (hasAdjacentUnit) {
+        options.push({ id: 'trade', label: 'Trade', icon: '🔄' });
+        if (typeof isPaired !== 'undefined' && !isPaired(unit)) {
+            options.push({ id: 'pairUp', label: 'Pair Up', icon: '👥' });
+        }
+    }
+    
+    options.push({ id: 'wait', label: 'Wait', icon: '⏸️' });
+    
+    return options;
+}
+
+// Show action menu near unit
+function showActionMenu(unit, options, position) {
+    // Hide any existing action menu
+    hideActionMenu();
+    
+    if (!unit || !options || options.length === 0) return;
+    
+    // Create menu element
+    const menu = document.createElement('div');
+    menu.id = 'actionMenu';
+    menu.className = 'action-menu';
+    
+    // Calculate position if not provided
+    let menuX = position?.x || 0;
+    let menuY = position?.y || 0;
+    
+    if (!position && typeof worldToScreen !== 'undefined') {
+        const screenPos = worldToScreen(unit.x, unit.y);
+        menuX = screenPos.x;
+        menuY = screenPos.y;
+    }
+    
+    // Create menu items
+    options.forEach(option => {
+        const item = document.createElement('button');
+        item.className = 'action-menu-item';
+        item.textContent = `${option.icon || ''} ${option.label}`;
+        item.dataset.action = option.id;
+        item.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (typeof handleActionMenuClick !== 'undefined') {
+                handleActionMenuClick(option.id, unit);
+            }
+            hideActionMenu();
+        });
+        menu.appendChild(item);
+    });
+    
+    // Position menu
+    menu.style.position = 'absolute';
+    menu.style.left = `${menuX}px`;
+    menu.style.top = `${menuY}px`;
+    menu.style.zIndex = '1000';
+    
+    // Add to body
+    document.body.appendChild(menu);
+    
+    // Close on outside click
+    setTimeout(() => {
+        document.addEventListener('click', function closeMenu(e) {
+            if (!menu.contains(e.target)) {
+                hideActionMenu();
+                document.removeEventListener('click', closeMenu);
+            }
+        }, { once: true });
+    }, 0);
+}
+
+// Hide action menu
+function hideActionMenu() {
+    const menu = document.getElementById('actionMenu');
+    if (menu) {
+        menu.remove();
+    }
+}
+
+// Build interaction menu options
+function buildInteractionMenuOptions(unit1, unit2) {
+    const options = [];
+    
+    if (!unit1 || !unit2) return options;
+    
+    // Trade is always available if adjacent
+    options.push({ id: 'trade', label: 'Trade', icon: '🔄' });
+    
+    // Pair Up or Switch based on pairing status
+    if (typeof isPaired !== 'undefined') {
+        if (!isPaired(unit1) && !isPaired(unit2)) {
+            options.push({ id: 'pairUp', label: 'Pair Up', icon: '👥' });
+        } else if (isPaired(unit1) || isPaired(unit2)) {
+            options.push({ id: 'switch', label: 'Switch', icon: '🔄' });
+        }
+    }
+    
+    // Talk is always available if adjacent
+    options.push({ id: 'talk', label: 'Talk', icon: '💬' });
+    
+    options.push({ id: 'cancel', label: 'Cancel', icon: '❌' });
+    
+    return options;
+}
+
+// Show interaction menu
+function showInteractionMenu(unit1, unit2, options, position) {
+    // Hide any existing menu
+    hideActionMenu();
+    
+    if (!unit1 || !unit2 || !options || options.length === 0) return;
+    
+    // Create menu element
+    const menu = document.createElement('div');
+    menu.id = 'interactionMenu';
+    menu.className = 'action-menu';
+    
+    // Calculate position if not provided
+    let menuX = position?.x || 0;
+    let menuY = position?.y || 0;
+    
+    if (!position && typeof worldToScreen !== 'undefined') {
+        const screenPos = worldToScreen(unit2.x, unit2.y);
+        menuX = screenPos.x;
+        menuY = screenPos.y;
+    }
+    
+    // Create menu items
+    options.forEach(option => {
+        const item = document.createElement('button');
+        item.className = 'action-menu-item';
+        item.textContent = `${option.icon || ''} ${option.label}`;
+        item.dataset.action = option.id;
+        item.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (typeof handleInteractionMenuClick !== 'undefined') {
+                handleInteractionMenuClick(option.id, unit1, unit2);
+            }
+            hideActionMenu();
+        });
+        menu.appendChild(item);
+    });
+    
+    // Position menu
+    menu.style.position = 'absolute';
+    menu.style.left = `${menuX}px`;
+    menu.style.top = `${menuY}px`;
+    menu.style.zIndex = '1000';
+    
+    // Add to body
+    document.body.appendChild(menu);
+    
+    // Close on outside click
+    setTimeout(() => {
+        document.addEventListener('click', function closeMenu(e) {
+            if (!menu.contains(e.target)) {
+                hideActionMenu();
+                document.removeEventListener('click', closeMenu);
+            }
+        }, { once: true });
+    }, 0);
+}
+
+// ============================================================================
+// Trade Modal System
+// ============================================================================
+
+// Show trade modal
+function showTradeModal(unit1, unit2) {
+    if (!unit1 || !unit2) return;
+    
+    // Create or get trade modal
+    let modal = document.getElementById('tradeModal');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'tradeModal';
+        modal.className = 'modal';
+        document.body.appendChild(modal);
+    }
+    
+    // Determine trade type
+    const isOwnedVsOwned = unit1.isPlayer && unit2.isPlayer;
+    const isOwnedVsAllied = unit1.isPlayer && !unit2.isPlayer && unit2.currentHP > 0;
+    
+    // Build modal content
+    modal.innerHTML = `
+        <div class="modal-content trade-modal-content">
+            <div class="modal-header">
+                <h2>Trade</h2>
+                <button class="modal-close" id="closeTradeModal">&times;</button>
+            </div>
+            <div class="trade-container">
+                <div class="trade-panel">
+                    <h3>${unit1.name}</h3>
+                    <div class="inventory-panel" id="tradeInventory1"></div>
+                    ${isOwnedVsOwned ? '' : `<div class="gold-display">Gold: ${unit1.gold || 0}</div>`}
+                </div>
+                <div class="trade-panel">
+                    <h3>${unit2.name}</h3>
+                    <div class="inventory-panel" id="tradeInventory2"></div>
+                    ${isOwnedVsOwned ? '' : `<div class="gold-display">Gold: ${unit2.gold || 0}</div>`}
+                </div>
+            </div>
+        </div>
+    `;
+    
+    // Populate inventories
+    populateTradeInventory('tradeInventory1', unit1, unit2, isOwnedVsOwned, isOwnedVsAllied);
+    populateTradeInventory('tradeInventory2', unit2, unit1, isOwnedVsOwned, isOwnedVsAllied);
+    
+    // Show modal
+    modal.style.display = 'flex';
+    
+    // Close button
+    const closeBtn = document.getElementById('closeTradeModal');
+    if (closeBtn) {
+        closeBtn.addEventListener('click', () => {
+            hideTradeModal();
+        });
+    }
+    
+    // Close on outside click
+    modal.addEventListener('click', (e) => {
+        if (e.target === modal) {
+            hideTradeModal();
+        }
+    });
+}
+
+// Populate trade inventory panel
+function populateTradeInventory(panelId, unit, otherUnit, isOwnedVsOwned, isOwnedVsAllied) {
+    const panel = document.getElementById(panelId);
+    if (!panel || !unit) return;
+    
+    panel.innerHTML = '';
+    
+    if (!unit.inventory || unit.inventory.length === 0) {
+        panel.innerHTML = '<div class="inventory-empty">No items</div>';
+        return;
+    }
+    
+    unit.inventory.forEach((item, index) => {
+        const itemElement = document.createElement('div');
+        itemElement.className = 'trade-item';
+        
+        if (item.type === ITEM_TYPES.WEAPON) {
+            itemElement.classList.add('weapon');
+            itemElement.textContent = `${item.name} (${item.uses}/${item.maxUses})`;
+        } else if (item.type === ITEM_TYPES.CONSUMABLE) {
+            itemElement.classList.add('consumable');
+            itemElement.textContent = `${item.name} (${item.uses}/${item.maxUses})`;
+        }
+        
+        // Add click handler based on trade type
+        if (isOwnedVsOwned) {
+            // Free transfer
+            itemElement.addEventListener('click', () => {
+                if (typeof transferItem !== 'undefined') {
+                    transferItem(unit, otherUnit, index);
+                    showTradeModal(unit, otherUnit); // Refresh modal
+                }
+            });
+            itemElement.title = 'Click to transfer';
+        } else if (isOwnedVsAllied && unit.isPlayer) {
+            // Player selling to allied unit
+            const price = calculateItemPrice(item);
+            itemElement.textContent += ` - ${price} gold`;
+            itemElement.addEventListener('click', () => {
+                if (typeof sellItem !== 'undefined') {
+                    sellItem(unit, index);
+                    showTradeModal(unit, otherUnit); // Refresh modal
+                }
+            });
+            itemElement.title = `Click to sell for ${price} gold`;
+        } else if (isOwnedVsAllied && !unit.isPlayer) {
+            // Allied unit selling to player
+            const price = calculateItemPrice(item);
+            itemElement.textContent += ` - ${price} gold`;
+            itemElement.addEventListener('click', () => {
+                if (typeof buyItem !== 'undefined') {
+                    buyItem(unit, otherUnit, index);
+                    showTradeModal(unit, otherUnit); // Refresh modal
+                }
+            });
+            itemElement.title = `Click to buy for ${price} gold`;
+        }
+        
+        panel.appendChild(itemElement);
+    });
+}
+
+// Calculate item price (simple formula)
+function calculateItemPrice(item) {
+    if (!item) return 0;
+    
+    let basePrice = 100;
+    if (item.type === ITEM_TYPES.WEAPON) {
+        basePrice = (item.might || 0) * 50 + (item.hit || 0) * 2;
+    } else if (item.type === ITEM_TYPES.CONSUMABLE) {
+        basePrice = (item.healAmount || 0) * 10;
+    }
+    
+    // Adjust for durability
+    const durabilityFactor = item.uses ? (item.uses / item.maxUses) : 1;
+    return Math.floor(basePrice * durabilityFactor);
+}
+
+// Transfer item between units (owned vs owned)
+function transferItem(fromUnit, toUnit, itemIndex) {
+    if (!fromUnit || !toUnit || !fromUnit.inventory || itemIndex >= fromUnit.inventory.length) return false;
+    if (!toUnit.inventory) toUnit.inventory = [];
+    if (toUnit.inventory.length >= 5) {
+        if (typeof addLogEntry !== 'undefined') {
+            addLogEntry(`${toUnit.name}'s inventory is full`, 'info');
+        }
+        return false;
+    }
+    
+    const item = fromUnit.inventory[itemIndex];
+    fromUnit.inventory.splice(itemIndex, 1);
+    toUnit.inventory.push(item);
+    
+    if (typeof addLogEntry !== 'undefined') {
+        addLogEntry(`${fromUnit.name} gave ${item.name} to ${toUnit.name}`, 'player-action');
+    }
+    
+    if (typeof updateInventory !== 'undefined') {
+        updateInventory();
+    }
+    
+    return true;
+}
+
+// Sell item (owned vs allied)
+function sellItem(unit, itemIndex) {
+    if (!unit || !unit.inventory || itemIndex >= unit.inventory.length) return false;
+    
+    const item = unit.inventory[itemIndex];
+    const price = calculateItemPrice(item);
+    
+    unit.inventory.splice(itemIndex, 1);
+    unit.gold = (unit.gold || 0) + price;
+    
+    if (typeof addLogEntry !== 'undefined') {
+        addLogEntry(`${unit.name} sold ${item.name} for ${price} gold`, 'player-action');
+    }
+    
+    if (typeof updateInventory !== 'undefined') {
+        updateInventory();
+    }
+    
+    return true;
+}
+
+// Buy item from allied unit
+function buyItem(fromUnit, toUnit, itemIndex) {
+    if (!fromUnit || !toUnit || !fromUnit.inventory || itemIndex >= fromUnit.inventory.length) return false;
+    if (!toUnit.inventory) toUnit.inventory = [];
+    if (toUnit.inventory.length >= 5) {
+        if (typeof addLogEntry !== 'undefined') {
+            addLogEntry(`${toUnit.name}'s inventory is full`, 'info');
+        }
+        return false;
+    }
+    
+    const item = fromUnit.inventory[itemIndex];
+    const price = calculateItemPrice(item);
+    
+    if ((toUnit.gold || 0) < price) {
+        if (typeof addLogEntry !== 'undefined') {
+            addLogEntry(`${toUnit.name} doesn't have enough gold`, 'info');
+        }
+        return false;
+    }
+    
+    fromUnit.inventory.splice(itemIndex, 1);
+    toUnit.inventory.push(item);
+    toUnit.gold = (toUnit.gold || 0) - price;
+    fromUnit.gold = (fromUnit.gold || 0) + price;
+    
+    if (typeof addLogEntry !== 'undefined') {
+        addLogEntry(`${toUnit.name} bought ${item.name} from ${fromUnit.name} for ${price} gold`, 'player-action');
+    }
+    
+    if (typeof updateInventory !== 'undefined') {
+        updateInventory();
+    }
+    
+    return true;
+}
+
+// Hide trade modal
+function hideTradeModal() {
+    const modal = document.getElementById('tradeModal');
+    if (modal) {
+        modal.style.display = 'none';
+    }
+}
+
+// ============================================================================
+// Enhanced Tooltip System
+// ============================================================================
+
+// Show unit info tooltip
+function showUnitTooltip(unit, position) {
+    if (!unit) return;
+    
+    // Create or get tooltip
+    let tooltip = document.getElementById('unitTooltip');
+    if (!tooltip) {
+        tooltip = document.createElement('div');
+        tooltip.id = 'unitTooltip';
+        tooltip.className = 'unit-tooltip';
+        document.body.appendChild(tooltip);
+    }
+    
+    // Build tooltip content
+    const level = unit.level || 1;
+    const exp = unit.experience || 0;
+    const pairedInfo = typeof isPaired !== 'undefined' && isPaired(unit)
+        ? `\nPaired with: ${unit.pairedWith?.name || 'Unknown'}`
+        : '';
+    
+    tooltip.innerHTML = `
+        <div class="tooltip-header">
+            <strong>${unit.name}</strong> (${unit.class}) Lv.${level}
+        </div>
+        <div class="tooltip-stats">
+            <div>HP: ${unit.currentHP}/${unit.maxHP}</div>
+            <div>EXP: ${exp}/100</div>
+            <div>STR: ${unit.str || 0} | DEF: ${unit.def || 0}</div>
+            <div>SPD: ${unit.spd || 0} | SKL: ${unit.skl || 0}</div>
+            <div>MOV: ${unit.mov || 0} | LUK: ${unit.luk || 0}</div>
+            ${pairedInfo}
+        </div>
+        ${unit.inventory && unit.inventory.length > 0 ? `
+            <div class="tooltip-inventory">
+                <strong>Inventory:</strong>
+                ${unit.inventory.map(item => item.name).join(', ')}
+            </div>
+        ` : ''}
+    `;
+    
+    // Position tooltip
+    tooltip.style.display = 'block';
+    if (position) {
+        tooltip.style.left = `${position.x + 10}px`;
+        tooltip.style.top = `${position.y + 10}px`;
+    } else if (typeof worldToScreen !== 'undefined') {
+        const screenPos = worldToScreen(unit.x, unit.y);
+        tooltip.style.left = `${screenPos.x + 10}px`;
+        tooltip.style.top = `${screenPos.y + 10}px`;
+    }
+}
+
+// Hide unit tooltip
+function hideUnitTooltip() {
+    const tooltip = document.getElementById('unitTooltip');
+    if (tooltip) {
+        tooltip.style.display = 'none';
+    }
+}

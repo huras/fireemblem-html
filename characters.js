@@ -123,10 +123,16 @@ function createCharacter(name, characterClass, isPlayer = true, x = 0, y = 0) {
         // Turn state
         moved: false,
         acted: false,
+        hasActed: false,  // New flag for turn-based action tracking
         // Player/Enemy flag
         isPlayer: isPlayer,
         // AI preset for enemies
-        aiPreset: isPlayer ? null : 'advance'
+        aiPreset: isPlayer ? null : 'advance',
+        // Pair Up system
+        pairedWith: null,  // Reference to paired unit or null
+        isLeading: true,   // If paired, which unit is "leading"
+        // Currency for trading
+        gold: 0           // Currency (if trading with allies)
     };
 }
 

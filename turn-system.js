@@ -93,7 +93,8 @@ function checkPlayerPhaseComplete() {
     if (playerUnits.length === 0) return true;
     
     // A unit has "acted" if it has acted OR is dead (can't act)
-    return playerUnits.every(u => u.currentHP <= 0 || u.acted);
+    // Check both hasActed (new) and acted (legacy) for compatibility
+    return playerUnits.every(u => u.currentHP <= 0 || u.hasActed || u.acted);
 }
 
 // End player phase

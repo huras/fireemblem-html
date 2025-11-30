@@ -137,6 +137,14 @@ async function initializeGame() {
         clearOverlays();
     }
     
+    // Ensure state machine is in correct initial state
+    if (typeof gameStateMachine !== 'undefined') {
+        gameStateMachine.setPhase(PHASE_STATES.PLAYER_PHASE);
+        gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+        gameStateMachine.clearSelection();
+        gameStateMachine.clearHoverPreview();
+    }
+    
     // Update UI to clear any default values and ensure proper initial state
     if (typeof updateUI !== 'undefined') {
         updateUI();
@@ -200,8 +208,8 @@ function renderMap() {
         for (let y = 0; y < CHUNK_SIZE; y++) {
             for (let x = 0; x < CHUNK_SIZE; x++) {
                 const tile = chunk.tiles[y][x];
-                if (tile) {
-                    tile.hovered = false;
+            if (tile) {
+                tile.hovered = false;
                 }
             }
         }
@@ -233,81 +241,285 @@ function renderMap() {
         };
     }
     
-    // Track which tiles should be visible
-    const visibleTiles = new Set();
+    // Determine rendering level based on zoom
+    const renderingLevel = typeof getRenderingLevel !== 'undefined' ? getRenderingLevel(camera.zoom) : 0;
     
-    // Render visible chunks with optimized culling
-    for (let chunkY = visibleRange.minChunkY; chunkY <= visibleRange.maxChunkY; chunkY++) {
-        for (let chunkX = visibleRange.minChunkX; chunkX <= visibleRange.maxChunkX; chunkX++) {
-            const chunk = getChunk(chunkX, chunkY);
-            if (!chunk) continue;
+    // Hide/show appropriate containers based on level
+    if (typeof chunkImageContainer !== 'undefined') {
+        chunkImageContainer.visible = (renderingLevel === 1);
+    }
+    if (typeof boardTileImageContainer !== 'undefined') {
+        boardTileImageContainer.visible = (renderingLevel === 2);
+    }
+    if (typeof boardAreaImageContainer !== 'undefined') {
+        boardAreaImageContainer.visible = (renderingLevel === 3);
+    }
+    if (typeof boardImageContainer !== 'undefined') {
+        boardImageContainer.visible = (renderingLevel === 4);
+    }
+    
+    // Track which tiles/areas should be visible
+    const visibleTiles = new Set();
+    const visibleChunks = new Set();
+    const visibleBoardTiles = new Set();
+    const visibleBoardAreas = new Set();
+    const visibleBoards = new Set();
+    
+    if (renderingLevel === 0) {
+        // Render individual tiles (current behavior)
+        for (let chunkY = visibleRange.minChunkY; chunkY <= visibleRange.maxChunkY; chunkY++) {
+            for (let chunkX = visibleRange.minChunkX; chunkX <= visibleRange.maxChunkX; chunkX++) {
+                const chunk = getChunk(chunkX, chunkY);
+                if (!chunk) continue;
+                
+                // Calculate chunk world bounds for early exit
+                const chunkWorldMinX = chunkX * CHUNK_SIZE;
+                const chunkWorldMaxX = chunkWorldMinX + CHUNK_SIZE - 1;
+                const chunkWorldMinY = chunkY * CHUNK_SIZE;
+                const chunkWorldMaxY = chunkWorldMinY + CHUNK_SIZE - 1;
+                
+                // Skip entire chunk if outside visible bounds
+                if (visibleWorldBounds && (
+                    chunkWorldMaxX < visibleWorldBounds.minX ||
+                    chunkWorldMinX > visibleWorldBounds.maxX ||
+                    chunkWorldMaxY < visibleWorldBounds.minY ||
+                    chunkWorldMinY > visibleWorldBounds.maxY
+                )) {
+                    continue;
+                }
+                
+                for (let localY = 0; localY < CHUNK_SIZE; localY++) {
+                    for (let localX = 0; localX < CHUNK_SIZE; localX++) {
+                        const tile = chunk.tiles[localY][localX];
+            if (!tile) continue;
             
-            // Calculate chunk world bounds for early exit
-            const chunkWorldMinX = chunkX * CHUNK_SIZE;
-            const chunkWorldMaxX = chunkWorldMinX + CHUNK_SIZE - 1;
-            const chunkWorldMinY = chunkY * CHUNK_SIZE;
-            const chunkWorldMaxY = chunkWorldMinY + CHUNK_SIZE - 1;
-            
-            // Skip entire chunk if outside visible bounds
-            if (visibleWorldBounds && (
-                chunkWorldMaxX < visibleWorldBounds.minX ||
-                chunkWorldMinX > visibleWorldBounds.maxX ||
-                chunkWorldMaxY < visibleWorldBounds.minY ||
-                chunkWorldMinY > visibleWorldBounds.maxY
-            )) {
-                continue;
-            }
-            
-            for (let localY = 0; localY < CHUNK_SIZE; localY++) {
-                for (let localX = 0; localX < CHUNK_SIZE; localX++) {
-                    const tile = chunk.tiles[localY][localX];
-                    if (!tile) continue;
-                    
-                    const worldX = tile.worldX;
-                    const worldY = tile.worldY;
-                    
-                    // Early culling: skip if outside visible bounds
-                    if (visibleWorldBounds && (
-                        worldX < visibleWorldBounds.minX ||
-                        worldX > visibleWorldBounds.maxX ||
-                        worldY < visibleWorldBounds.minY ||
-                        worldY > visibleWorldBounds.maxY
-                    )) {
-                        continue;
-                    }
-                    
-                    const tileKey = `${worldX},${worldY}`;
-                    
-                    // Skip if already processed
-                    if (visibleTiles.has(tileKey)) continue;
-                    visibleTiles.add(tileKey);
-                    
-                    // Create or update sprite for this tile
-                    const sprite = createTileSprite(worldX, worldY, tile.terrain);
-                    if (!sprite) continue;
-                    
-                    // Attach click handler if not already attached (hover handlers are in createTileSprite)
-                    if (!sprite._clickHandlerAttached) {
-                        sprite.on('pointerdown', (event) => {
-                            event.stopPropagation();
-                            handleTileClickPixi(sprite.worldX, sprite.worldY);
-                        });
-                        sprite._clickHandlerAttached = true;
-                    }
-                    
-                    // Always ensure hover border is hidden when sprite is updated (prevents stuck hover states)
-                    if (sprite.hoverBorder) {
-                        sprite.hoverBorder.visible = false;
+                        const worldX = tile.worldX;
+                        const worldY = tile.worldY;
+                        
+                        // Early culling: skip if outside visible bounds
+                        if (visibleWorldBounds && (
+                            worldX < visibleWorldBounds.minX ||
+                            worldX > visibleWorldBounds.maxX ||
+                            worldY < visibleWorldBounds.minY ||
+                            worldY > visibleWorldBounds.maxY
+                        )) {
+                            continue;
+                        }
+                        
+                        const tileKey = `${worldX},${worldY}`;
+                        
+                        // Skip if already processed
+                        if (visibleTiles.has(tileKey)) continue;
+                        visibleTiles.add(tileKey);
+                        
+                        // Create or update sprite for this tile
+                        const sprite = createTileSprite(worldX, worldY, tile.terrain);
+                        if (!sprite) continue;
+                        
+                        // Attach click handler if not already attached (hover handlers are in createTileSprite)
+                        if (!sprite._clickHandlerAttached) {
+                            sprite.on('pointerdown', (event) => {
+                                event.stopPropagation();
+                                handleTileClickPixi(sprite.worldX, sprite.worldY);
+                            });
+                            sprite._clickHandlerAttached = true;
+                        }
+                        
+                        // Always ensure hover border is hidden when sprite is updated (prevents stuck hover states)
+                        if (sprite.hoverBorder) {
+                            sprite.hoverBorder.visible = false;
+                        }
                     }
                 }
             }
         }
-    }
-    
-    // Remove sprites for tiles that are no longer visible
-    for (const [key, sprite] of activeSprites.entries()) {
-        if (!visibleTiles.has(key)) {
-            removeTileSprite(sprite.worldX, sprite.worldY);
+        
+        // Remove sprites for tiles that are no longer visible
+        for (const [key, sprite] of activeSprites.entries()) {
+            if (!visibleTiles.has(key)) {
+                removeTileSprite(sprite.worldX, sprite.worldY);
+            }
+        }
+    } else if (renderingLevel === 1) {
+        // Render chunk images
+        for (let chunkY = visibleRange.minChunkY; chunkY <= visibleRange.maxChunkY; chunkY++) {
+            for (let chunkX = visibleRange.minChunkX; chunkX <= visibleRange.maxChunkX; chunkX++) {
+                const chunkKey = `${chunkX},${chunkY}`;
+                if (visibleChunks.has(chunkKey)) continue;
+                visibleChunks.add(chunkKey);
+                
+                // Generate or get chunk image
+                const chunkImage = typeof generateChunkImage !== 'undefined' ? generateChunkImage(chunkX, chunkY) : null;
+                if (!chunkImage) continue;
+                
+                // Get or create sprite for chunk image
+                let chunkSprite = typeof activeChunkImages !== 'undefined' ? activeChunkImages.get(chunkKey) : null;
+                if (!chunkSprite && typeof chunkImageContainer !== 'undefined') {
+                    chunkSprite = new PIXI.Sprite(chunkImage);
+                    chunkSprite.x = chunkX * 16 * TILE_SIZE;
+                    chunkSprite.y = chunkY * 16 * TILE_SIZE;
+                    chunkImageContainer.addChild(chunkSprite);
+                    if (typeof activeChunkImages !== 'undefined') {
+                        activeChunkImages.set(chunkKey, chunkSprite);
+                    }
+                } else if (chunkSprite) {
+                    chunkSprite.texture = chunkImage;
+                }
+            }
+        }
+        
+        // Remove chunk images that are no longer visible
+        if (typeof activeChunkImages !== 'undefined') {
+            for (const [key, sprite] of activeChunkImages.entries()) {
+                if (!visibleChunks.has(key)) {
+                    if (sprite.parent) sprite.parent.removeChild(sprite);
+                    sprite.destroy();
+                    activeChunkImages.delete(key);
+                }
+            }
+        }
+        
+        // Hide individual tile sprites
+        if (typeof clearAllTileSprites !== 'undefined') {
+            clearAllTileSprites();
+        }
+    } else if (renderingLevel === 2) {
+        // Render board tile images (3x3 chunks)
+        const boardTileCoords = typeof worldToBoardTileCoords !== 'undefined' ? worldToBoardTileCoords(visibleWorldBounds.minX, visibleWorldBounds.minY) : { boardTileX: 0, boardTileY: 0 };
+        const boardTileCoordsMax = typeof worldToBoardTileCoords !== 'undefined' ? worldToBoardTileCoords(visibleWorldBounds.maxX, visibleWorldBounds.maxY) : { boardTileX: 0, boardTileY: 0 };
+        
+        for (let boardTileY = boardTileCoords.boardTileY; boardTileY <= boardTileCoordsMax.boardTileY; boardTileY++) {
+            for (let boardTileX = boardTileCoords.boardTileX; boardTileX <= boardTileCoordsMax.boardTileX; boardTileX++) {
+                const boardTileKey = `${boardTileX},${boardTileY}`;
+                if (visibleBoardTiles.has(boardTileKey)) continue;
+                visibleBoardTiles.add(boardTileKey);
+                
+                // Generate or get board tile image
+                const boardTileImage = typeof generateBoardTileImage !== 'undefined' ? generateBoardTileImage(boardTileX, boardTileY) : null;
+                if (!boardTileImage) continue;
+                
+                // Get or create sprite for board tile image
+                let boardTileSprite = typeof activeBoardTileImages !== 'undefined' ? activeBoardTileImages.get(boardTileKey) : null;
+                if (!boardTileSprite && typeof boardTileImageContainer !== 'undefined') {
+                    boardTileSprite = new PIXI.Sprite(boardTileImage);
+                    boardTileSprite.x = boardTileX * 48 * TILE_SIZE;
+                    boardTileSprite.y = boardTileY * 48 * TILE_SIZE;
+                    boardTileImageContainer.addChild(boardTileSprite);
+                    if (typeof activeBoardTileImages !== 'undefined') {
+                        activeBoardTileImages.set(boardTileKey, boardTileSprite);
+                    }
+                } else if (boardTileSprite) {
+                    boardTileSprite.texture = boardTileImage;
+                }
+            }
+        }
+        
+        // Remove board tile images that are no longer visible
+        if (typeof activeBoardTileImages !== 'undefined') {
+            for (const [key, sprite] of activeBoardTileImages.entries()) {
+                if (!visibleBoardTiles.has(key)) {
+                    if (sprite.parent) sprite.parent.removeChild(sprite);
+                    sprite.destroy();
+                    activeBoardTileImages.delete(key);
+                }
+            }
+        }
+        
+        // Hide individual tile sprites and chunk images
+        if (typeof clearAllTileSprites !== 'undefined') {
+            clearAllTileSprites();
+        }
+    } else if (renderingLevel === 3) {
+        // Render board area images (3x3 board tiles)
+        const boardAreaCoords = typeof worldToBoardAreaCoords !== 'undefined' ? worldToBoardAreaCoords(visibleWorldBounds.minX, visibleWorldBounds.minY) : { boardAreaX: 0, boardAreaY: 0 };
+        const boardAreaCoordsMax = typeof worldToBoardAreaCoords !== 'undefined' ? worldToBoardAreaCoords(visibleWorldBounds.maxX, visibleWorldBounds.maxY) : { boardAreaX: 0, boardAreaY: 0 };
+        
+        for (let boardAreaY = boardAreaCoords.boardAreaY; boardAreaY <= boardAreaCoordsMax.boardAreaY; boardAreaY++) {
+            for (let boardAreaX = boardAreaCoords.boardAreaX; boardAreaX <= boardAreaCoordsMax.boardAreaX; boardAreaX++) {
+                const boardAreaKey = `${boardAreaX},${boardAreaY}`;
+                if (visibleBoardAreas.has(boardAreaKey)) continue;
+                visibleBoardAreas.add(boardAreaKey);
+                
+                // Generate or get board area image
+                const boardAreaImage = typeof generateBoardAreaImage !== 'undefined' ? generateBoardAreaImage(boardAreaX, boardAreaY) : null;
+                if (!boardAreaImage) continue;
+                
+                // Get or create sprite for board area image
+                let boardAreaSprite = typeof activeBoardAreaImages !== 'undefined' ? activeBoardAreaImages.get(boardAreaKey) : null;
+                if (!boardAreaSprite && typeof boardAreaImageContainer !== 'undefined') {
+                    boardAreaSprite = new PIXI.Sprite(boardAreaImage);
+                    boardAreaSprite.x = boardAreaX * 144 * TILE_SIZE;
+                    boardAreaSprite.y = boardAreaY * 144 * TILE_SIZE;
+                    boardAreaImageContainer.addChild(boardAreaSprite);
+                    if (typeof activeBoardAreaImages !== 'undefined') {
+                        activeBoardAreaImages.set(boardAreaKey, boardAreaSprite);
+                    }
+                } else if (boardAreaSprite) {
+                    boardAreaSprite.texture = boardAreaImage;
+                }
+            }
+        }
+        
+        // Remove board area images that are no longer visible
+        if (typeof activeBoardAreaImages !== 'undefined') {
+            for (const [key, sprite] of activeBoardAreaImages.entries()) {
+                if (!visibleBoardAreas.has(key)) {
+                    if (sprite.parent) sprite.parent.removeChild(sprite);
+                    sprite.destroy();
+                    activeBoardAreaImages.delete(key);
+                }
+            }
+        }
+        
+        // Hide individual tile sprites, chunk images, and board tile images
+        if (typeof clearAllTileSprites !== 'undefined') {
+            clearAllTileSprites();
+        }
+    } else if (renderingLevel === 4) {
+        // Render board images (3x3 board areas)
+        const boardCoords = typeof worldToBoardCoords !== 'undefined' ? worldToBoardCoords(visibleWorldBounds.minX, visibleWorldBounds.minY) : { boardX: 0, boardY: 0 };
+        const boardCoordsMax = typeof worldToBoardCoords !== 'undefined' ? worldToBoardCoords(visibleWorldBounds.maxX, visibleWorldBounds.maxY) : { boardX: 0, boardY: 0 };
+        
+        for (let boardY = boardCoords.boardY; boardY <= boardCoordsMax.boardY; boardY++) {
+            for (let boardX = boardCoords.boardX; boardX <= boardCoordsMax.boardX; boardX++) {
+                const boardKey = `${boardX},${boardY}`;
+                if (visibleBoards.has(boardKey)) continue;
+                visibleBoards.add(boardKey);
+                
+                // Generate or get board image
+                const boardImage = typeof generateBoardImage !== 'undefined' ? generateBoardImage(boardX, boardY) : null;
+                if (!boardImage) continue;
+                
+                // Get or create sprite for board image
+                let boardSprite = typeof activeBoardImages !== 'undefined' ? activeBoardImages.get(boardKey) : null;
+                if (!boardSprite && typeof boardImageContainer !== 'undefined') {
+                    boardSprite = new PIXI.Sprite(boardImage);
+                    boardSprite.x = boardX * 432 * TILE_SIZE;
+                    boardSprite.y = boardY * 432 * TILE_SIZE;
+                    boardImageContainer.addChild(boardSprite);
+                    if (typeof activeBoardImages !== 'undefined') {
+                        activeBoardImages.set(boardKey, boardSprite);
+                    }
+                } else if (boardSprite) {
+                    boardSprite.texture = boardImage;
+                }
+            }
+        }
+        
+        // Remove board images that are no longer visible
+        if (typeof activeBoardImages !== 'undefined') {
+            for (const [key, sprite] of activeBoardImages.entries()) {
+                if (!visibleBoards.has(key)) {
+                    if (sprite.parent) sprite.parent.removeChild(sprite);
+                    sprite.destroy();
+                    activeBoardImages.delete(key);
+                }
+            }
+        }
+        
+        // Hide all lower level sprites
+        if (typeof clearAllTileSprites !== 'undefined') {
+            clearAllTileSprites();
         }
     }
     
@@ -443,6 +655,790 @@ function attachTileHandlers() {
     });
 }
 
+// ============================================================================
+// NEW STATE HANDLERS - Fire Emblem style game state system
+// ============================================================================
+
+// Update highlights based on current state and hover preview
+function updateHighlights() {
+    // Clear all preview overlays first
+    if (typeof clearMovePreview !== 'undefined') clearMovePreview();
+    if (typeof clearAttackPreview !== 'undefined') clearAttackPreview();
+    
+    const state = gameStateMachine.getState();
+    const selectedUnit = gameStateMachine.getSelectedUnit();
+    
+    // Apply selection highlights based on state
+    if (state === GAME_STATES.PLAYER_ACTION_DEFINITION && selectedUnit) {
+        // Show confirmed move range (green) and attack range (orange)
+        const moveTiles = Array.from(gameStateMachine.getMoveRangeTiles());
+        const attackTiles = Array.from(gameStateMachine.getAttackRangeTiles());
+        
+        moveTiles.forEach(tileKey => {
+            const [x, y] = tileKey.split(',').map(Number);
+            const tile = getTile(x, y);
+            if (tile) {
+                tile.moveConfirmedOverlay = true;
+            }
+        });
+        
+        attackTiles.forEach(tileKey => {
+            const [x, y] = tileKey.split(',').map(Number);
+            const tile = getTile(x, y);
+            if (tile) {
+                // Only show attack overlay if not already a move tile
+                if (!moveTiles.includes(tileKey)) {
+                    tile.attackConfirmedOverlay = true;
+                }
+            }
+        });
+    }
+    
+    // Apply hover previews (with precedence)
+    const hoverPreview = gameStateMachine.hoverPreview;
+    if (hoverPreview.moveTiles.size > 0 || hoverPreview.attackTiles.size > 0) {
+        hoverPreview.moveTiles.forEach(tileKey => {
+            const [x, y] = tileKey.split(',').map(Number);
+            const tile = getTile(x, y);
+            if (tile) {
+                tile.movePreviewOverlay = true;
+            }
+        });
+        
+        hoverPreview.attackTiles.forEach(tileKey => {
+            const [x, y] = tileKey.split(',').map(Number);
+            const tile = getTile(x, y);
+            if (tile) {
+                // Only show attack preview if not already a move tile
+                if (!hoverPreview.moveTiles.has(tileKey)) {
+                    tile.attackPreviewOverlay = true;
+                }
+            }
+        });
+    }
+    
+    // Update rendering
+    if (typeof updateTileOverlays !== 'undefined') {
+        updateTileOverlays();
+    }
+    if (typeof renderMap !== 'undefined') {
+        renderMap();
+    }
+}
+
+// Handle click in PLAYER_TURN_WAITING_COMMAND state
+function handleClickWaitingCommand(tile) {
+    if (!tile) return;
+    
+    const clickedUnit = tile.unit;
+    
+    // Click on owned unit - transition to PLAYER_ACTION_DEFINITION and show action menu
+    if (clickedUnit && clickedUnit.isPlayer && !clickedUnit.hasActed) {
+        // Transition to PLAYER_ACTION_DEFINITION first
+        gameStateMachine.selectedUnit = clickedUnit;
+        selectUnit(clickedUnit);
+        
+        // Compute and cache ranges
+        const moveRangeTiles = getMovementRangeTiles(clickedUnit);
+        const weaponRange = getWeaponRange(clickedUnit);
+        const attackRangeTiles = getAttackRangeFromReachableTiles(clickedUnit, weaponRange);
+        
+        const moveKeys = new Set(moveRangeTiles.map(t => `${t.x},${t.y}`));
+        const attackKeys = new Set(attackRangeTiles.map(t => `${t.x},${t.y}`));
+        
+        gameStateMachine.setMoveRangeTiles(moveKeys);
+        gameStateMachine.setAttackRangeTiles(attackKeys);
+        
+        gameStateMachine.transition(GAME_STATES.PLAYER_ACTION_DEFINITION, { unit: clickedUnit });
+        updateHighlights();
+        
+        // Show action menu with possible actions
+        const options = typeof buildActionMenuOptions !== 'undefined'
+            ? buildActionMenuOptions(clickedUnit, GAME_STATES.PLAYER_ACTION_DEFINITION)
+            : [];
+        
+        if (options.length > 0 && typeof showActionMenu !== 'undefined') {
+            const screenPos = typeof worldToScreen !== 'undefined'
+                ? worldToScreen(clickedUnit.x, clickedUnit.y)
+                : { x: 0, y: 0 };
+            showActionMenu(clickedUnit, options, screenPos);
+        }
+        
+        if (typeof updateUI !== 'undefined') updateUI();
+        if (typeof showActionPanel !== 'undefined') showActionPanel(clickedUnit);
+        
+        return;
+    }
+    
+    // Click on allied unit (non-controlled but friendly) - inspect mode
+    if (clickedUnit && clickedUnit.isPlayer && clickedUnit.hasActed) {
+        // Show ranges but don't change state
+        const moveRangeTiles = getMovementRangeTiles(clickedUnit);
+        const weaponRange = getWeaponRange(clickedUnit);
+        const attackRangeTiles = getAttackRangeFromReachableTiles(clickedUnit, weaponRange);
+        
+        // Show green move + orange attack (temporary, will be cleared on next hover/click)
+        moveRangeTiles.forEach(t => {
+            const mapTile = getTile(t.x, t.y);
+            if (mapTile) mapTile.moveConfirmedOverlay = true;
+        });
+        
+        attackRangeTiles.forEach(t => {
+            const mapTile = getTile(t.x, t.y);
+            if (mapTile && !moveRangeTiles.some(m => m.x === t.x && m.y === t.y)) {
+                mapTile.attackConfirmedOverlay = true;
+            }
+        });
+        
+        updateHighlights();
+        return;
+    }
+    
+    // Click on enemy unit - show enemy ranges
+    if (clickedUnit && !clickedUnit.isPlayer) {
+        // Show brown movement + purple attack
+        const moveRangeTiles = getMovementRangeTiles(clickedUnit);
+        const weaponRange = getWeaponRange(clickedUnit);
+        const attackRangeTiles = getAttackRangeFromReachableTiles(clickedUnit, weaponRange);
+        
+        moveRangeTiles.forEach(t => {
+            const mapTile = getTile(t.x, t.y);
+            if (mapTile) mapTile.enemyMoveOverlay = true;
+        });
+        
+        attackRangeTiles.forEach(t => {
+            const mapTile = getTile(t.x, t.y);
+            if (mapTile) mapTile.enemyRangeOverlay = true;
+        });
+        
+        updateHighlights();
+        return;
+    }
+    
+    // Click on empty tile - clear previews
+    if (!clickedUnit) {
+        gameStateMachine.clearHoverPreview();
+        updateHighlights();
+    }
+}
+
+// Handle hover in PLAYER_TURN_WAITING_COMMAND state
+function handleHoverWaitingCommand(tile) {
+    if (!tile) return;
+    
+    const hoveredUnit = tile.unit;
+    
+    // Clear previous hover preview
+    gameStateMachine.clearHoverPreview();
+    
+    // Hover over owned unit
+    if (hoveredUnit && hoveredUnit.isPlayer && !hoveredUnit.hasActed) {
+        const moveRangeTiles = getMovementRangeTiles(hoveredUnit);
+        const weaponRange = getWeaponRange(hoveredUnit);
+        const attackRangeTiles = getAttackRangeFromReachableTiles(hoveredUnit, weaponRange);
+        
+        // Add to hover preview (blue move, red attack)
+        moveRangeTiles.forEach(t => {
+            gameStateMachine.hoverPreview.moveTiles.add(`${t.x},${t.y}`);
+        });
+        
+        attackRangeTiles.forEach(t => {
+            const key = `${t.x},${t.y}`;
+            if (!gameStateMachine.hoverPreview.moveTiles.has(key)) {
+                gameStateMachine.hoverPreview.attackTiles.add(key);
+            }
+        });
+        
+        updateHighlights();
+        showTileTooltip(null, tile);
+        // Show unit tooltip
+        if (typeof showUnitTooltip !== 'undefined') {
+            const screenPos = typeof worldToScreen !== 'undefined'
+                ? worldToScreen(hoveredUnit.x, hoveredUnit.y)
+                : { x: 0, y: 0 };
+            showUnitTooltip(hoveredUnit, screenPos);
+        }
+        return;
+    }
+    
+    // Hover over allied unit
+    if (hoveredUnit && hoveredUnit.isPlayer) {
+        const moveRangeTiles = getMovementRangeTiles(hoveredUnit);
+        const weaponRange = getWeaponRange(hoveredUnit);
+        const attackRangeTiles = getAttackRangeFromReachableTiles(hoveredUnit, weaponRange);
+        
+        moveRangeTiles.forEach(t => {
+            gameStateMachine.hoverPreview.moveTiles.add(`${t.x},${t.y}`);
+        });
+        
+        attackRangeTiles.forEach(t => {
+            const key = `${t.x},${t.y}`;
+            if (!gameStateMachine.hoverPreview.moveTiles.has(key)) {
+                gameStateMachine.hoverPreview.attackTiles.add(key);
+            }
+        });
+        
+        updateHighlights();
+        showTileTooltip(null, tile);
+        // Show unit tooltip
+        if (typeof showUnitTooltip !== 'undefined') {
+            const screenPos = typeof worldToScreen !== 'undefined'
+                ? worldToScreen(hoveredUnit.x, hoveredUnit.y)
+                : { x: 0, y: 0 };
+            showUnitTooltip(hoveredUnit, screenPos);
+        }
+        return;
+    }
+    
+    // Hover over enemy unit
+    if (hoveredUnit && !hoveredUnit.isPlayer) {
+        const moveRangeTiles = getMovementRangeTiles(hoveredUnit);
+        const weaponRange = getWeaponRange(hoveredUnit);
+        const attackRangeTiles = getAttackRangeFromReachableTiles(hoveredUnit, weaponRange);
+        
+        // Show brown move + purple attack (using enemy overlays)
+        moveRangeTiles.forEach(t => {
+            const mapTile = getTile(t.x, t.y);
+            if (mapTile) mapTile.enemyMoveOverlay = true;
+        });
+        
+        attackRangeTiles.forEach(t => {
+            const mapTile = getTile(t.x, t.y);
+            if (mapTile) mapTile.enemyRangeOverlay = true;
+        });
+        
+        updateHighlights();
+        showTileTooltip(null, tile);
+        // Show unit tooltip
+        if (typeof showUnitTooltip !== 'undefined') {
+            const screenPos = typeof worldToScreen !== 'undefined'
+                ? worldToScreen(hoveredUnit.x, hoveredUnit.y)
+                : { x: 0, y: 0 };
+            showUnitTooltip(hoveredUnit, screenPos);
+        }
+        return;
+    }
+    
+    // Hover over empty tile - just show tooltip
+    if (!hoveredUnit) {
+        showTileTooltip(null, tile);
+    }
+}
+
+// Handle action menu click
+function handleActionMenuClick(action, unit) {
+    if (!unit) return;
+    
+    switch (action) {
+        case 'attack':
+            // Check if we have a pending enemy target (from action definition state)
+            const enemyTarget = gameStateMachine.pendingEnemyTarget;
+            const currentState = gameStateMachine.getState();
+            
+            if (enemyTarget && currentState === GAME_STATES.PLAYER_ACTION_DEFINITION) {
+                // Attack the enemy target from action definition state
+                const weapon = getUnitWeapon(unit);
+                if (weapon) {
+                    gameStateMachine.plannedAction = {
+                        type: "attack",
+                        target: enemyTarget
+                    };
+                    gameStateMachine.transition(GAME_STATES.ANIMATING_ACTION_RESOLUTION);
+                    
+                    if (typeof showBattleForecastModal !== 'undefined') {
+                        showBattleForecastModal(unit, enemyTarget, weapon);
+                        pendingBattle = {
+                            attacker: unit,
+                            defender: enemyTarget
+                        };
+                    }
+                }
+                gameStateMachine.pendingEnemyTarget = null;
+            } else if (currentState === GAME_STATES.PLAYER_ACTION_DEFINITION) {
+                // Already in action definition - just ensure ranges are shown
+                // Ranges should already be visible, so just close the menu
+                // User can now click on enemies to attack
+            } else {
+                // From waiting command state - transition to action definition and show attack range
+                gameStateMachine.selectedUnit = unit;
+                selectUnit(unit);
+                
+                const moveRangeTiles = getMovementRangeTiles(unit);
+                const weaponRange = getWeaponRange(unit);
+                const attackRangeTiles = getAttackRangeFromReachableTiles(unit, weaponRange);
+                
+                const moveKeys = new Set(moveRangeTiles.map(t => `${t.x},${t.y}`));
+                const attackKeys = new Set(attackRangeTiles.map(t => `${t.x},${t.y}`));
+                
+                gameStateMachine.setMoveRangeTiles(moveKeys);
+                gameStateMachine.setAttackRangeTiles(attackKeys);
+                
+                gameStateMachine.transition(GAME_STATES.PLAYER_ACTION_DEFINITION, { unit: unit });
+                updateHighlights();
+                
+                if (typeof updateUI !== 'undefined') updateUI();
+                if (typeof showActionPanel !== 'undefined') showActionPanel(unit);
+            }
+            break;
+            
+        case 'talk':
+            // Handle talk action (if enemy target exists)
+            if (gameStateMachine.pendingEnemyTarget) {
+                if (typeof initiateTalk !== 'undefined') {
+                    initiateTalk(unit, gameStateMachine.pendingEnemyTarget);
+                }
+                gameStateMachine.pendingEnemyTarget = null;
+                // Return to waiting command after talk
+                gameStateMachine.clearSelection();
+                gameStateMachine.clearHoverPreview();
+                updateHighlights();
+                gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+            }
+            break;
+            
+        case 'trade':
+            // Find adjacent unit to trade with
+            const playerUnits = typeof getPlayerUnits !== 'undefined' ? getPlayerUnits() : [];
+            const adjacentUnit = playerUnits.find(u => {
+                if (u === unit || u.currentHP <= 0) return false;
+                return typeof areUnitsAdjacent !== 'undefined' ? areUnitsAdjacent(unit, u) : false;
+            });
+            
+            if (adjacentUnit && typeof initiateTrade !== 'undefined') {
+                initiateTrade(unit, adjacentUnit);
+            }
+            break;
+            
+        case 'pairUp':
+            // Find adjacent unit to pair with
+            const playerUnitsForPair = typeof getPlayerUnits !== 'undefined' ? getPlayerUnits() : [];
+            const adjacentUnitForPair = playerUnitsForPair.find(u => {
+                if (u === unit || u.currentHP <= 0) return false;
+                return typeof areUnitsAdjacent !== 'undefined' ? areUnitsAdjacent(unit, u) : false;
+            });
+            
+            if (adjacentUnitForPair && typeof pairUp !== 'undefined') {
+                pairUp(unit, adjacentUnitForPair);
+                if (typeof renderMap !== 'undefined') renderMap();
+            }
+            break;
+            
+        case 'wait':
+            // Mark unit as acted
+            unit.hasActed = true;
+            unit.acted = true;
+            
+            if (typeof addLogEntry !== 'undefined') {
+                addLogEntry(`${unit.name} waits...`, 'player-action');
+            }
+            
+            gameStateMachine.clearSelection();
+            gameStateMachine.clearHoverPreview();
+            updateHighlights();
+            
+            if (typeof checkPlayerPhaseComplete !== 'undefined' && checkPlayerPhaseComplete()) {
+                if (typeof endPlayerPhase !== 'undefined') endPlayerPhase();
+            } else {
+                gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+            }
+            
+            if (typeof updateUI !== 'undefined') updateUI();
+            if (typeof showActionPanel !== 'undefined') showActionPanel(null);
+            break;
+    }
+}
+
+// Handle interaction menu click
+function handleInteractionMenuClick(action, unit1, unit2) {
+    if (!unit1 || !unit2) return;
+    
+    switch (action) {
+        case 'trade':
+            if (typeof initiateTrade !== 'undefined') {
+                initiateTrade(unit1, unit2);
+            }
+            break;
+            
+        case 'pairUp':
+            if (typeof pairUp !== 'undefined') {
+                pairUp(unit1, unit2);
+                if (typeof renderMap !== 'undefined') renderMap();
+                // Return to waiting command after pairing
+                gameStateMachine.clearSelection();
+                gameStateMachine.clearHoverPreview();
+                updateHighlights();
+                gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+            }
+            break;
+            
+        case 'switch':
+            if (typeof switchPairedUnits !== 'undefined') {
+                switchPairedUnits(unit1);
+                if (typeof renderMap !== 'undefined') renderMap();
+            }
+            break;
+            
+        case 'talk':
+            if (typeof initiateTalk !== 'undefined') {
+                initiateTalk(unit1, unit2);
+            }
+            break;
+            
+        case 'cancel':
+            // Clear pending enemy target and return to waiting command if needed
+            if (gameStateMachine.pendingEnemyTarget) {
+                gameStateMachine.pendingEnemyTarget = null;
+            }
+            // Do nothing else, just close menu
+            break;
+            
+        case 'talk':
+            if (typeof initiateTalk !== 'undefined') {
+                initiateTalk(unit1, unit2);
+            }
+            break;
+    }
+}
+
+// Handle click in PLAYER_ACTION_DEFINITION state
+function handleClickActionDefinition(tile) {
+    if (!tile) return;
+    
+    const selectedUnit = gameStateMachine.getSelectedUnit();
+    if (!selectedUnit) {
+        gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+        return;
+    }
+    
+    const clickedUnit = tile.unit;
+    const moveRangeTiles = Array.from(gameStateMachine.getMoveRangeTiles());
+    const attackRangeTiles = Array.from(gameStateMachine.getAttackRangeTiles());
+    const tileKey = `${tile.worldX},${tile.worldY}`;
+    
+    // Click same unit - do nothing
+    if (clickedUnit === selectedUnit) {
+        return;
+    }
+    
+    // Click different owned unit
+    if (clickedUnit && clickedUnit.isPlayer && !clickedUnit.hasActed) {
+        // Check if in range
+        if (isUnitInRange(selectedUnit, clickedUnit)) {
+            // Show interaction menu
+            const options = typeof buildInteractionMenuOptions !== 'undefined'
+                ? buildInteractionMenuOptions(selectedUnit, clickedUnit)
+                : [];
+            
+            if (options.length > 0) {
+                const screenPos = typeof worldToScreen !== 'undefined'
+                    ? worldToScreen(clickedUnit.x, clickedUnit.y)
+                    : { x: 0, y: 0 };
+                
+                if (typeof showInteractionMenu !== 'undefined') {
+                    showInteractionMenu(selectedUnit, clickedUnit, options, screenPos);
+                }
+            }
+        } else {
+            // Not in range, return to waiting command
+            gameStateMachine.clearSelection();
+            gameStateMachine.clearHoverPreview();
+            updateHighlights();
+            gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+        }
+        return;
+    }
+    
+    // Click allied unit
+    if (clickedUnit && clickedUnit.isPlayer && clickedUnit.hasActed) {
+        // Check if in range
+        if (isUnitInRange(selectedUnit, clickedUnit)) {
+            // Show interaction menu
+            const options = typeof buildInteractionMenuOptions !== 'undefined'
+                ? buildInteractionMenuOptions(selectedUnit, clickedUnit)
+                : [];
+            
+            if (options.length > 0) {
+                const screenPos = typeof worldToScreen !== 'undefined'
+                    ? worldToScreen(clickedUnit.x, clickedUnit.y)
+                    : { x: 0, y: 0 };
+                
+                if (typeof showInteractionMenu !== 'undefined') {
+                    showInteractionMenu(selectedUnit, clickedUnit, options, screenPos);
+                }
+            }
+        } else {
+            // Not in range, return to waiting command
+            gameStateMachine.clearSelection();
+            gameStateMachine.clearHoverPreview();
+            updateHighlights();
+            gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+        }
+        return;
+    }
+    
+    // Click enemy unit
+    if (clickedUnit && !clickedUnit.isPlayer) {
+        // Check if in attack range
+        if (attackRangeTiles.includes(tileKey)) {
+            // Show action menu: Attack, Talk, Cancel
+            const options = [
+                { id: 'attack', label: 'Attack', icon: '⚔️' },
+                { id: 'talk', label: 'Talk', icon: '💬' },
+                { id: 'cancel', label: 'Cancel', icon: '❌' }
+            ];
+            
+            const screenPos = typeof worldToScreen !== 'undefined'
+                ? worldToScreen(clickedUnit.x, clickedUnit.y)
+                : { x: 0, y: 0 };
+            
+            if (typeof showActionMenu !== 'undefined') {
+                showActionMenu(selectedUnit, options, screenPos);
+                // Store enemy for attack action
+                gameStateMachine.pendingEnemyTarget = clickedUnit;
+            }
+        } else {
+            // Not in range, return to waiting command
+            gameStateMachine.clearSelection();
+            gameStateMachine.clearHoverPreview();
+            updateHighlights();
+            gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+        }
+        return;
+    }
+    
+    // Click empty tile in move range
+    if (moveRangeTiles.includes(tileKey) && !clickedUnit) {
+        // Set planned action for move
+        gameStateMachine.plannedAction = {
+            type: "move",
+            destination: { x: tile.worldX, y: tile.worldY }
+        };
+        
+        // Start move animation
+        const path = findPath(selectedUnit.x, selectedUnit.y, tile.worldX, tile.worldY, selectedUnit.mov);
+        if (path && path.length > 1) {
+            gameStateMachine.transition(GAME_STATES.ANIMATING_ACTION_RESOLUTION);
+            animateUnitMovement(selectedUnit, path).then(() => {
+                // After movement, check if attack is available
+                const weapon = getUnitWeapon(selectedUnit);
+                if (weapon) {
+                    const weaponRange = getWeaponRange(selectedUnit);
+                    const attackTiles = getAttackRangeFromPosition(selectedUnit.x, selectedUnit.y, weaponRange);
+                    const hasEnemyInRange = attackTiles.some(t => {
+                        const targetTile = getTile(t.x, t.y);
+                        return targetTile && targetTile.unit && !targetTile.unit.isPlayer;
+                    });
+                    
+                    if (hasEnemyInRange) {
+                        // Could transition to ACTION_SELECT_TARGET here, but for now just mark as moved
+                        selectedUnit.moved = true;
+                        gameStateMachine.transition(GAME_STATES.PLAYER_ACTION_DEFINITION, { unit: selectedUnit });
+                        // Recompute ranges from new position
+                        const newMoveTiles = getMovementRangeTiles(selectedUnit);
+                        const newAttackTiles = getAttackRangeFromPosition(selectedUnit.x, selectedUnit.y, weaponRange);
+                        gameStateMachine.setMoveRangeTiles(new Set());
+                        gameStateMachine.setAttackRangeTiles(new Set(newAttackTiles.map(t => `${t.x},${t.y}`)));
+                        updateHighlights();
+                    } else {
+                        // No attack available, mark as acted
+                        selectedUnit.hasActed = true;
+                        selectedUnit.acted = true; // Legacy flag
+                        selectedUnit.moved = true;
+                        gameStateMachine.clearSelection();
+                        gameStateMachine.clearHoverPreview();
+                        updateHighlights();
+                        
+                        // Check if more units can act
+                        if (checkPlayerPhaseComplete && checkPlayerPhaseComplete()) {
+                            endPlayerPhase();
+                        } else {
+                            gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+                        }
+                    }
+                } else {
+                    selectedUnit.hasActed = true;
+                    selectedUnit.acted = true; // Legacy flag
+                    selectedUnit.moved = true;
+                    gameStateMachine.clearSelection();
+                    updateHighlights();
+                    
+                    if (checkPlayerPhaseComplete && checkPlayerPhaseComplete()) {
+                        endPlayerPhase();
+                    } else {
+                        gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+                    }
+                }
+                
+                if (typeof updateUI !== 'undefined') updateUI();
+                if (typeof showActionPanel !== 'undefined') showActionPanel(selectedUnit);
+            });
+        }
+        return;
+    }
+    
+    // Click outside range - cancel action
+    if (!moveRangeTiles.includes(tileKey) && !attackRangeTiles.includes(tileKey)) {
+        gameStateMachine.clearSelection();
+        gameStateMachine.clearHoverPreview();
+        updateHighlights();
+        if (typeof showActionPanel !== 'undefined') showActionPanel(null);
+    }
+}
+
+// Process action resolution completion
+function processActionResolutionComplete(unit) {
+    // Clear selection and highlights
+    gameStateMachine.clearSelection();
+    gameStateMachine.clearHoverPreview();
+    hoveredUnit = null;
+    
+    // Clear all overlays
+    if (typeof clearOverlays !== 'undefined') clearOverlays();
+    if (typeof clearMovementRange !== 'undefined') clearMovementRange();
+    if (typeof clearAttackRange !== 'undefined') clearAttackRange();
+    
+    // Update UI
+    if (typeof updateUI !== 'undefined') updateUI();
+    if (typeof renderMap !== 'undefined') renderMap();
+    if (typeof showActionPanel !== 'undefined') showActionPanel(null);
+    
+    // Check if more player units can act
+    const playerUnits = typeof getPlayerUnits !== 'undefined' ? getPlayerUnits() : [];
+    const unitsCanAct = playerUnits.filter(u => u.currentHP > 0 && !u.hasActed);
+    
+    if (unitsCanAct.length === 0) {
+        // All units have acted, transition to enemy turn
+        if (typeof endPlayerPhase !== 'undefined') {
+            endPlayerPhase();
+        } else {
+            gameStateMachine.transition(GAME_STATES.ENEMY_TURN);
+        }
+    } else {
+        // More units can act, return to waiting command
+        gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+    }
+}
+
+// Range checking helpers
+function isUnitInRange(unit1, unit2) {
+    if (!unit1 || !unit2) return false;
+    
+    // Get movement range tiles for unit1
+    const moveRangeTiles = getMovementRangeTiles(unit1);
+    const unit2Key = `${unit2.x},${unit2.y}`;
+    
+    // Check if unit2's position is in unit1's movement range
+    return moveRangeTiles.some(t => `${t.x},${t.y}` === unit2Key);
+}
+
+function areUnitsAdjacent(unit1, unit2) {
+    if (!unit1 || !unit2) return false;
+    
+    const distance = getDistance(unit1.x, unit1.y, unit2.x, unit2.y);
+    return distance === 1; // Adjacent means exactly 1 tile away (Manhattan distance)
+}
+
+// Handle hover in PLAYER_ACTION_DEFINITION state
+function handleHoverActionDefinition(tile) {
+    if (!tile) return;
+    
+    const selectedUnit = gameStateMachine.getSelectedUnit();
+    if (!selectedUnit) return;
+    
+    // Clear previous hover preview
+    gameStateMachine.clearHoverPreview();
+    
+    const moveRangeTiles = Array.from(gameStateMachine.getMoveRangeTiles());
+    const tileKey = `${tile.worldX},${tile.worldY}`;
+    
+    // Hover tile in move range
+    if (moveRangeTiles.includes(tileKey) && !tile.unit) {
+        // Show path preview
+        const path = findPath(selectedUnit.x, selectedUnit.y, tile.worldX, tile.worldY, selectedUnit.mov);
+        if (path && path.length > 1) {
+            gameStateMachine.hoverPreview.path = path;
+            if (typeof currentPathPreview !== 'undefined') {
+                currentPathPreview = path;
+                if (typeof renderPathPreview !== 'undefined') {
+                    renderPathPreview();
+                }
+            }
+        }
+        
+        // Show attack range from that position
+        const weaponRange = getWeaponRange(selectedUnit);
+        const attackTiles = getAttackRangeFromPosition(tile.worldX, tile.worldY, weaponRange);
+        
+        attackTiles.forEach(t => {
+            const key = `${t.x},${t.y}`;
+            if (!moveRangeTiles.includes(key)) {
+                gameStateMachine.hoverPreview.attackTiles.add(key);
+            }
+        });
+        
+        updateHighlights();
+        showTileTooltip(null, tile);
+        return;
+    }
+    
+    // Hover enemy in attack range
+    if (tile.unit && !tile.unit.isPlayer) {
+        const attackRangeTiles = Array.from(gameStateMachine.getAttackRangeTiles());
+        if (attackRangeTiles.includes(tileKey)) {
+            // Highlight path to attack position
+            const weapon = getUnitWeapon(selectedUnit);
+            if (weapon) {
+                const weaponRange = getWeaponRange(selectedUnit);
+                const attackTiles = getAttackRangeFromPosition(tile.unit.x, tile.unit.y, weaponRange);
+                const bestMoveTile = moveRangeTiles.find(moveKey => {
+                    const [mx, my] = moveKey.split(',').map(Number);
+                    return attackTiles.some(at => at.x === mx && at.y === my);
+                });
+                
+                if (bestMoveTile) {
+                    const [mx, my] = bestMoveTile.split(',').map(Number);
+                    const path = findPath(selectedUnit.x, selectedUnit.y, mx, my, selectedUnit.mov);
+                    if (path && path.length > 1) {
+                        gameStateMachine.hoverPreview.path = path;
+                        if (typeof currentPathPreview !== 'undefined') {
+                            currentPathPreview = path;
+                            if (typeof renderPathPreview !== 'undefined') {
+                                renderPathPreview();
+                            }
+                        }
+                    }
+                }
+            }
+            
+            // Show enemy tile with strong border (could enhance this)
+            updateHighlights();
+            showTileTooltip(null, tile);
+            // Show unit tooltip
+            if (typeof showUnitTooltip !== 'undefined') {
+                const screenPos = typeof worldToScreen !== 'undefined'
+                    ? worldToScreen(tile.unit.x, tile.unit.y)
+                    : { x: 0, y: 0 };
+                showUnitTooltip(tile.unit, screenPos);
+            }
+            return;
+        }
+    }
+    
+    // Hover any tile with unit - show both tooltips
+    if (tile.unit) {
+        showTileTooltip(null, tile);
+        if (typeof showUnitTooltip !== 'undefined') {
+            const screenPos = typeof worldToScreen !== 'undefined'
+                ? worldToScreen(tile.unit.x, tile.unit.y)
+                : { x: 0, y: 0 };
+            showUnitTooltip(tile.unit, screenPos);
+        }
+    } else {
+        // Hover empty tile - show tile tooltip only
+        showTileTooltip(null, tile);
+    }
+}
+
 // Handle tile click
 function handleTileClick(event) {
     // Stop propagation to ensure click is handled
@@ -479,12 +1475,27 @@ function handleTileClick(event) {
         return;
     }
     
-    const selectedUnit = (typeof gameStateMachine !== 'undefined' && gameStateMachine.getSelectedUnit) 
-        ? gameStateMachine.getSelectedUnit() 
-        : getSelectedUnit();
     const clickedTile = getTile(worldX, worldY);
     
     if (!clickedTile) return;
+    
+    // Route to new state-specific handlers if using new state system
+    const currentState = gameStateMachine ? gameStateMachine.getState() : null;
+    if (currentState === GAME_STATES.PLAYER_TURN_WAITING_COMMAND) {
+        handleClickWaitingCommand(clickedTile);
+        return;
+    } else if (currentState === GAME_STATES.PLAYER_ACTION_DEFINITION) {
+        handleClickActionDefinition(clickedTile);
+        return;
+    } else if (currentState === GAME_STATES.ANIMATING_ACTION_RESOLUTION) {
+        // Disable input during animations
+        return;
+    }
+    
+    // Fallback to old system for legacy states
+    const selectedUnit = (typeof gameStateMachine !== 'undefined' && gameStateMachine.getSelectedUnit) 
+        ? gameStateMachine.getSelectedUnit() 
+        : getSelectedUnit();
     
     // PRIORITY: If unit selected and in attack mode, check for attack target FIRST
     // This prevents enemy range toggle from interfering with attack orders
@@ -891,6 +1902,20 @@ let selectedEnemyForRanges = null;
 // Global toggle for showing all enemy ranges combined (pink overlay)
 let globalEnemyRangesActive = false;
 
+// Global game state object (extends state machine)
+let game = {
+    state: GAME_STATES.PLAYER_TURN_WAITING_COMMAND,
+    selectedUnit: null,
+    moveRangeTiles: new Set(),
+    attackRangeTiles: new Set(),
+    hoverPreview: {
+        moveTiles: new Set(),
+        attackTiles: new Set(),
+        path: []
+    },
+    plannedAction: null
+};
+
 // Handle tile hover
 function handleTileHover(event) {
     const worldX = parseInt(event.currentTarget.dataset.worldX);
@@ -901,7 +1926,9 @@ function handleTileHover(event) {
     
     // Update tile state
     tile.hovered = true;
-    event.currentTarget.classList.add('hovered');
+    if (event.currentTarget && event.currentTarget.classList) {
+        event.currentTarget.classList.add('hovered');
+    }
     
     // Clear previous path preview
     clearPathPreview();
@@ -911,7 +1938,20 @@ function handleTileHover(event) {
         return;
     }
     
-    // Get selected unit
+    // Route to new state-specific handlers if using new state system
+    const currentState = gameStateMachine ? gameStateMachine.getState() : null;
+    if (currentState === GAME_STATES.PLAYER_TURN_WAITING_COMMAND) {
+        handleHoverWaitingCommand(tile);
+        return;
+    } else if (currentState === GAME_STATES.PLAYER_ACTION_DEFINITION) {
+        handleHoverActionDefinition(tile);
+        return;
+    } else if (currentState === GAME_STATES.ANIMATING_ACTION_RESOLUTION) {
+        // Disable input during animations
+        return;
+    }
+    
+    // Fallback to old system for legacy states
     const selectedUnit = gameStateMachine.getSelectedUnit ? gameStateMachine.getSelectedUnit() : getSelectedUnit();
     
     // If hovering over a unit, show its movement and attack ranges (allies and enemies)
@@ -1031,6 +2071,10 @@ function handleTileHover(event) {
 
 // Handle tile hover end
 function handleTileHoverEnd(event) {
+    // Hide unit tooltip
+    if (typeof hideUnitTooltip !== 'undefined') {
+        hideUnitTooltip();
+    }
     const worldX = parseInt(event.currentTarget.dataset.worldX);
     const worldY = parseInt(event.currentTarget.dataset.worldY);
     const tile = getTile(worldX, worldY);
@@ -1226,6 +2270,8 @@ function renderPathPreview() {
 
 // Show tile tooltip
 function showTileTooltip(event, tile) {
+    if (!tile) return;
+    
     let tooltipText = '';
     
     const terrainData = getTerrainData(tile.terrain);
@@ -1253,8 +2299,22 @@ function showTileTooltip(event, tile) {
     
     tooltip.textContent = tooltipText;
     tooltip.style.display = 'block';
-    tooltip.style.left = (event.pageX + 10) + 'px';
-    tooltip.style.top = (event.pageY + 10) + 'px';
+    
+    // Handle event being null (for programmatic calls)
+    if (event && event.pageX !== undefined && event.pageY !== undefined) {
+        tooltip.style.left = (event.pageX + 10) + 'px';
+        tooltip.style.top = (event.pageY + 10) + 'px';
+    } else {
+        // Use mouse position if available, otherwise center
+        const mouseEvent = window.event || (typeof MouseEvent !== 'undefined' ? new MouseEvent('mousemove') : null);
+        if (mouseEvent && mouseEvent.clientX) {
+            tooltip.style.left = (mouseEvent.clientX + 10) + 'px';
+            tooltip.style.top = (mouseEvent.clientY + 10) + 'px';
+        } else {
+            tooltip.style.left = '50%';
+            tooltip.style.top = '50%';
+        }
+    }
 }
 
 // Hide tile tooltip
@@ -1683,10 +2743,12 @@ function initializeEventListeners() {
                 console.log('[ATTACK_MODAL] Starting battle:', attacker.name, 'vs', defender.name);
                 
                 // Ensure we're in the right state for battle
-                if (!gameStateMachine.isState(GAME_STATES.ATTACKING) && !gameStateMachine.isState(GAME_STATES.BATTLE)) {
-                    gameStateMachine.transition(GAME_STATES.ATTACKING);
+                const currentState = gameStateMachine.getState();
+                if (currentState === GAME_STATES.ANIMATING_ACTION_RESOLUTION) {
+                    // Already in animation state, proceed with battle
+                } else if (currentState !== GAME_STATES.ATTACKING && currentState !== GAME_STATES.BATTLE) {
+                    gameStateMachine.transition(GAME_STATES.ANIMATING_ACTION_RESOLUTION);
                 }
-                gameStateMachine.transition(GAME_STATES.BATTLE);
                 
                 // Hide modal and clear pendingBattle
                 hideBattleForecastModal();
@@ -1696,35 +2758,22 @@ function initializeEventListeners() {
                 await triggerBattle(attacker, defender, true, true);
                 console.log('[ATTACK_MODAL] Battle complete');
                 
-                // Mark attacker as acted
-                attacker.acted = true;
+                // Mark attacker as acted (set both flags for compatibility)
+                attacker.hasActed = true;
+                attacker.acted = true; // Legacy flag
+                attacker.moved = true; // Assume they moved if attacking
+                
+                // Also update defender if they died
+                if (defender.currentHP <= 0) {
+                    defender.hasActed = true;
+                    defender.acted = true;
+                }
                 
                 // Clear attack mode
                 attacker.attackMode = false;
                 
-                gameStateMachine.transition(GAME_STATES.IDLE);
-                hoveredUnit = null; // Clear hovered unit
-                clearOverlays(); // This clears all ranges
-                clearMovementRange();
-                clearAttackRange();
-                deselectUnit();
-                updateUI();
-                renderMap();
-                showActionPanel(null);
-                
-                // Check if all player units have acted
-                if (typeof checkPlayerPhaseComplete !== 'undefined') {
-                    if (checkPlayerPhaseComplete()) {
-                        // All units have acted, end player phase
-                        endPlayerPhase();
-                    }
-                } else if (typeof allPlayerUnitsActed !== 'undefined') {
-                    // Fallback: use allPlayerUnitsActed directly
-                    if (allPlayerUnitsActed()) {
-                        endPlayerPhase();
-                    }
-                }
-                // Otherwise, state machine is in IDLE and user can manually select next unit
+                // Process action resolution completion
+                processActionResolutionComplete(attacker);
             } else {
                 console.warn('[ATTACK_MODAL] confirmAttackBtn clicked but no pendingBattle or invalid battle data');
             }
@@ -1766,8 +2815,10 @@ function setupZoomAndPan() {
     zoomTarget.addEventListener('wheel', (e) => {
         e.preventDefault();
         
-        const delta = e.deltaY > 0 ? -0.1 : 0.1;
-        const newZoom = Math.max(camera.minZoom, Math.min(camera.maxZoom, camera.zoom + delta));
+        // Logarithmic zoom: multiply/divide by a factor instead of adding/subtracting
+        // This gives natural proportional scaling (10% zoom change is always 10% regardless of current level)
+        const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1; // Zoom out: multiply by 0.9, zoom in: multiply by 1.1
+        const newZoom = Math.max(camera.minZoom, Math.min(camera.maxZoom, camera.zoom * zoomFactor));
         
         // Zoom towards mouse position
         const rect = (pixiApp && pixiApp.canvas) ? pixiApp.canvas.getBoundingClientRect() : mapContainerElement.getBoundingClientRect();
@@ -1881,7 +2932,8 @@ function setupZoomAndPan() {
     const zoomInBtn = document.getElementById('zoomInBtn');
     if (zoomInBtn) {
         zoomInBtn.addEventListener('click', () => {
-            camera.zoom = Math.min(camera.maxZoom, camera.zoom + 0.2);
+            // Logarithmic zoom: multiply by factor (10% increase)
+            camera.zoom = Math.min(camera.maxZoom, camera.zoom * 1.1);
             updateZoomIndicator();
             renderMap();
         });
@@ -1890,7 +2942,8 @@ function setupZoomAndPan() {
     const zoomOutBtn = document.getElementById('zoomOutBtn');
     if (zoomOutBtn) {
         zoomOutBtn.addEventListener('click', () => {
-            camera.zoom = Math.max(camera.minZoom, camera.zoom - 0.2);
+            // Logarithmic zoom: divide by factor (10% decrease)
+            camera.zoom = Math.max(camera.minZoom, camera.zoom / 1.1);
             updateZoomIndicator();
             renderMap();
         });
@@ -1934,7 +2987,7 @@ async function animateUnitMovement(unit, path) {
         const nextTile = path[i];
         
         // Update unit position in data
-        moveUnit(unit, nextTile.x, nextTile.y);
+            moveUnit(unit, nextTile.x, nextTile.y);
         
         // Animate sprite position
         const startX = currentTile.x * TILE_SIZE;
@@ -1998,7 +3051,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Initialize state machine phase
     if (typeof gameStateMachine !== 'undefined') {
         gameStateMachine.setPhase(PHASE_STATES.PLAYER_PHASE);
-        gameStateMachine.transition(GAME_STATES.IDLE);
+        gameStateMachine.transition(GAME_STATES.PLAYER_TURN_WAITING_COMMAND);
+        // Initialize game state object
+        game.state = GAME_STATES.PLAYER_TURN_WAITING_COMMAND;
     }
     
     initializeEventListeners();
