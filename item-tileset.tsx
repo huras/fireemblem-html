@@ -29,20 +29,20 @@
  <tile id="25"/>
  <tile id="26"/>
  <tile id="27"/>
- <tile id="28"/>
+ <tile id="28" type="great-red-potion"/>
  <tile id="29"/>
  <tile id="30"/>
  <tile id="31"/>
  <tile id="32"/>
  <tile id="33"/>
- <tile id="34"/>
- <tile id="35"/>
+ <tile id="34" type="great-silver-potion"/>
+ <tile id="35" type="red-potion"/>
  <tile id="36"/>
  <tile id="37"/>
  <tile id="38"/>
  <tile id="39"/>
  <tile id="40"/>
- <tile id="41"/>
+ <tile id="41" type="silver-potion"/>
  <tile id="42" type="small-red-potion"/>
  <tile id="43" type="small-orange-potion"/>
  <tile id="44" type="small-yellow-potion"/>
@@ -50,13 +50,13 @@
  <tile id="46" type="small-purple-potion"/>
  <tile id="47" type="small-green-potion"/>
  <tile id="48" type="small-silver-potion"/>
- <tile id="49"/>
+ <tile id="49" type="medium-red-potion"/>
  <tile id="50"/>
  <tile id="51"/>
  <tile id="52"/>
  <tile id="53"/>
  <tile id="54"/>
- <tile id="55"/>
+ <tile id="55" type="medium-silver-potion"/>
  <tile id="56" type="small-empty-potion-flask"/>
  <tile id="57" type="empty-potion-flask"/>
  <tile id="58" type="great-empty-potion-flask"/>
@@ -81,7 +81,7 @@
  <tile id="77" type="iron-sword"/>
  <tile id="83"/>
  <tile id="76"/>
- <tile id="80"/>
+ <tile id="80" type="steel-sword"/>
  <tile id="81"/>
  <tile id="78"/>
  <tile id="82"/>
@@ -107,15 +107,15 @@
  <tile id="103"/>
  <tile id="104"/>
  <tile id="105"/>
- <tile id="106"/>
+ <tile id="106" type="arrow"/>
  <tile id="107"/>
- <tile id="108"/>
- <tile id="109"/>
- <tile id="110"/>
- <tile id="111"/>
- <tile id="112"/>
- <tile id="113"/>
- <tile id="114"/>
+ <tile id="108" type="kunai"/>
+ <tile id="109" type="bronze-shuriken"/>
+ <tile id="110" type="iron-shuriken"/>
+ <tile id="111" type="steel-shuriken"/>
+ <tile id="112" type="bronze-spear"/>
+ <tile id="113" type="iron-spear"/>
+ <tile id="114" type="steel-spear"/>
  <tile id="115"/>
  <tile id="116"/>
  <tile id="117"/>
@@ -126,11 +126,11 @@
  <tile id="122"/>
  <tile id="123"/>
  <tile id="124"/>
- <tile id="125"/>
- <tile id="126"/>
- <tile id="127"/>
- <tile id="128"/>
- <tile id="129"/>
+ <tile id="125" type="fire-spear"/>
+ <tile id="126" type="wood-club"/>
+ <tile id="127" type="studded-wood-club"/>
+ <tile id="128" type="iron-mace"/>
+ <tile id="129" type="war-hammer"/>
  <tile id="130"/>
  <tile id="131"/>
  <tile id="132"/>
@@ -141,12 +141,12 @@
  <tile id="137"/>
  <tile id="138"/>
  <tile id="139"/>
- <tile id="140"/>
- <tile id="141"/>
- <tile id="142"/>
+ <tile id="140" type="bronze-axe"/>
+ <tile id="141" type="iron-axe"/>
+ <tile id="142" type="throwing-axe"/>
  <tile id="143"/>
  <tile id="144"/>
- <tile id="145"/>
+ <tile id="145" type="steel-axe"/>
  <tile id="146"/>
  <tile id="147"/>
  <tile id="148"/>
@@ -155,16 +155,16 @@
  <tile id="151"/>
  <tile id="152"/>
  <tile id="153"/>
- <tile id="155"/>
- <tile id="154"/>
+ <tile id="155" type="wood-bow"/>
+ <tile id="154" type="iron-bow"/>
  <tile id="156"/>
  <tile id="157"/>
  <tile id="158"/>
- <tile id="159"/>
- <tile id="160"/>
+ <tile id="159" type="darkness-bow"/>
+ <tile id="160" type="steel-bow"/>
  <tile id="161"/>
  <tile id="162"/>
- <tile id="163"/>
+ <tile id="163" type="wind-bow"/>
  <tile id="164"/>
  <tile id="165"/>
  <tile id="166"/>
