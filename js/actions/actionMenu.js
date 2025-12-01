@@ -191,19 +191,81 @@ export class ActionMenu {
         const inAttackRange = this.rangeCalculator.isInRange(tileX, tileY, attackRange);
         
         if (!inAttackRange) {
-            // Need to move closer
-            debugLog('Not in attack range, moving closer');
-            const closestPos = this.movementSystem.moveToClosestValidPosition(
-                selectedUnit, 
-                tileX, 
-                tileY,
-                () => {
-                    debugLog('Movement complete, showing combat preview');
-                    this.showCombatPreview(selectedUnit, targetUnit);
+            // Need to move closer - find a position within movement range that can attack
+            debugLog('Not in attack range, finding attack position');
+            const weaponRange = selectedUnit.getAttackRange();
+            const remainingMovement = selectedUnit.remainingMovement !== undefined ? selectedUnit.remainingMovement : selectedUnit.movement;
+            
+            // Find best attack position: a tile within movement range that can attack the enemy
+            let bestAttackPosition = null;
+            let shortestPath = null;
+            let shortestDistance = Infinity;
+            
+            // Check all tiles in walk range
+            for (const walkTile of walkRange) {
+                // Check if this tile can attack the enemy
+                const distanceToEnemy = Math.abs(walkTile.x - targetUnit.tileX) + 
+                                       Math.abs(walkTile.y - targetUnit.tileY);
+                
+                // Must be within weapon range and not on the enemy's tile
+                if (distanceToEnemy <= weaponRange && distanceToEnemy > 0) {
+                    // Check if tile is not occupied (can't move to enemy's position or any occupied tile)
+                    if (walkTile.x === targetUnit.tileX && walkTile.y === targetUnit.tileY) {
+                        continue; // Can't move to enemy's position
+                    }
+                    
+                    // Check if this tile is occupied by another unit (unless paired)
+                    const tileUnit = this.unitManager.getUnitAt(walkTile.x, walkTile.y);
+                    if (tileUnit && tileUnit.id !== selectedUnit.id) {
+                        const isPaired = (selectedUnit.pairedWith === tileUnit.id) || 
+                                       (tileUnit.pairedWith === selectedUnit.id);
+                        if (!isPaired) {
+                            continue; // Tile is occupied, cannot move here
+                        }
+                    }
+                    
+                    // Find path to this attack position
+                    const path = this.movementSystem.findPath(
+                        selectedUnit,
+                        selectedUnit.tileX,
+                        selectedUnit.tileY,
+                        walkTile.x,
+                        walkTile.y
+                    );
+                    
+                    if (path && path.length > 1) {
+                        const pathLength = path.length - 1;
+                        if (pathLength <= remainingMovement && pathLength < shortestDistance) {
+                            shortestDistance = pathLength;
+                            shortestPath = path;
+                            bestAttackPosition = walkTile;
+                        }
+                    }
                 }
-            );
-            if (!closestPos) {
-                debugLog('Could not find valid position for attack');
+            }
+            
+            if (bestAttackPosition && shortestPath) {
+                // Move to the best attack position
+                const maxSteps = Math.min(shortestPath.length - 1, remainingMovement);
+                const targetTile = shortestPath[maxSteps];
+                
+                debugLog(`Moving ${selectedUnit.name} to (${targetTile.x}, ${targetTile.y}) to attack ${targetUnit.name}`);
+                
+                // Store callback for after movement
+                const moveSuccess = this.movementSystem.moveUnitTo(selectedUnit, targetTile.x, targetTile.y);
+                if (moveSuccess) {
+                    const moveData = this.movementSystem.movingUnits.get(selectedUnit.id);
+                    if (moveData) {
+                        moveData.onComplete = () => {
+                            debugLog('Movement complete, showing combat preview');
+                            this.showCombatPreview(selectedUnit, targetUnit);
+                        };
+                    }
+                } else {
+                    debugLog('Could not move to attack position');
+                }
+            } else {
+                debugLog('Could not find valid attack position within movement range');
             }
             return;
         }
@@ -341,15 +403,25 @@ export class ActionMenu {
             
             if (defender.hp <= 0) {
                 debugLog(`${defender.name} defeated!`);
+                // Defender died, cannot counter-attack
                 // Animate defeat
                 this.animateDefeat(defender, () => {
                     this.unitManager.removeUnit(defender.id);
                 });
+                // Finish attack without counter-attack
+                this.finishAttack(attacker, isAI);
             } else {
-                // Counter attack if applicable
+                // Counter attack if applicable (only if defender is still alive)
                 if (prediction.counterAttack) {
                     this.scene.time.delayedCall(300, () => {
-                        this.animateCounterAttack(defender, attacker, prediction, isAI);
+                        // Check if defender is still alive before counter-attacking
+                        const defenderStillAlive = this.unitManager.getUnit(defender.id) && defender.hp > 0;
+                        if (defenderStillAlive) {
+                            this.animateCounterAttack(defender, attacker, prediction, isAI);
+                        } else {
+                            debugLog(`${defender.name} is dead, cannot counter-attack`);
+                            this.finishAttack(attacker, isAI);
+                        }
                     });
                 } else {
                     this.finishAttack(attacker, isAI);
@@ -366,6 +438,14 @@ export class ActionMenu {
     
     animateCounterAttack(defender, attacker, prediction, isAI = false) {
         debugLog(`Animating counter attack: ${defender.name} -> ${attacker.name} (AI: ${isAI})`);
+        
+        // Double-check defender is still alive before counter-attacking
+        const defenderStillAlive = this.unitManager.getUnit(defender.id) && defender.hp > 0;
+        if (!defenderStillAlive) {
+            debugLog(`${defender.name} is dead, cannot counter-attack`);
+            this.finishAttack(attacker, isAI);
+            return;
+        }
         
         const defenderSprite = this.unitManager.unitRenderer.getUnitSprite(defender.id);
         const attackerSprite = this.unitManager.unitRenderer.getUnitSprite(attacker.id);
@@ -548,6 +628,11 @@ export class ActionMenu {
         // Clear action menu
         this.hide();
         
+        // Clear ranges when unit performs action
+        if (!isAI) {
+            this.scene.hoverHandler.rangeVisualization.clear();
+        }
+        
         // Only change game state if not AI attack
         if (!isAI) {
             // Return to waiting command
@@ -710,7 +795,7 @@ export class ActionMenu {
     executePairUp(selectedUnit, targetUnit, targetTileX, targetTileY) {
         debugLog(`Executing Pair Up: ${selectedUnit.name} + ${targetUnit.name} at (${targetTileX}, ${targetTileY})`);
         
-        // Clear pair up visualization
+        // Clear pair up visualization and ranges
         this.scene.hoverHandler.rangeVisualization.clear();
         
         // Move both units to the selected tile
@@ -740,6 +825,11 @@ export class ActionMenu {
         
         // Clear action menu
         this.hide();
+        
+        // Update turn indicator count
+        if (this.scene.turnIndicator) {
+            this.scene.turnIndicator.updateUnitsRemaining();
+        }
         
         // Return to waiting command
         this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
@@ -778,6 +868,9 @@ export class ActionMenu {
         this.unitManager.unitRenderer.renderUnit(selectedUnit);
         this.unitManager.unitRenderer.renderUnit(targetUnit);
         
+        // Clear ranges when switching (this doesn't end the turn, but clears selection)
+        this.scene.hoverHandler.rangeVisualization.clear();
+        
         // Return to waiting command
         this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
         this.gameState.setSelectedUnit(null);
@@ -796,6 +889,9 @@ export class ActionMenu {
         // Re-render both units to show swapped positions
         this.unitManager.unitRenderer.renderUnit(frontUnit);
         this.unitManager.unitRenderer.renderUnit(backUnit);
+        
+        // Clear ranges when switching (this doesn't end the turn, but clears selection)
+        this.scene.hoverHandler.rangeVisualization.clear();
         
         // Return to waiting command
         this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
@@ -840,9 +936,22 @@ export class ActionMenu {
         // Clear action menu
         this.hide();
         
+        // Clear ranges when unit performs action
+        this.scene.hoverHandler.rangeVisualization.clear();
+        
+        // Update turn indicator count
+        if (this.scene.turnIndicator) {
+            this.scene.turnIndicator.updateUnitsRemaining();
+        }
+        
         // Return to waiting command
         this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
         this.gameState.setSelectedUnit(null);
+        
+        // Update turn indicator count
+        if (this.scene.turnIndicator) {
+            this.scene.turnIndicator.updateUnitsRemaining();
+        }
         
         // Check for automatic turn switching
         this.scene.time.delayedCall(100, () => {
@@ -956,9 +1065,17 @@ export class ActionMenu {
         if (!isAI) {
             this.hide();
             
+            // Clear ranges when unit performs action
+            this.scene.hoverHandler.rangeVisualization.clear();
+            
             // Return to waiting command
             this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
             this.gameState.setSelectedUnit(null);
+        }
+        
+        // Update turn indicator count
+        if (!isAI && this.scene.turnIndicator) {
+            this.scene.turnIndicator.updateUnitsRemaining();
         }
         
         // Check for automatic turn switching
@@ -1011,6 +1128,14 @@ export class ActionMenu {
         // Clear action menu (already hidden, but ensure it's cleared)
         this.hide();
         
+        // Clear ranges when unit performs action
+        this.scene.hoverHandler.rangeVisualization.clear();
+        
+        // Update turn indicator count
+        if (this.scene.turnIndicator) {
+            this.scene.turnIndicator.updateUnitsRemaining();
+        }
+        
         // Return to waiting command
         this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
         this.gameState.setSelectedUnit(null);
@@ -1026,6 +1151,8 @@ export class ActionMenu {
     handleCancel() {
         debugLog('Action menu cancelled');
         this.hide();
+        // Clear ranges when cancelling unit selection
+        this.scene.hoverHandler.rangeVisualization.clear();
         this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
         this.gameState.setSelectedUnit(null);
     }
@@ -1268,6 +1395,8 @@ export class ActionMenu {
             debugLog(`Movement undone for ${unit.name}`);
             // Update visual state after undo
             this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            // Clear ranges when cancelling
+            this.scene.hoverHandler.rangeVisualization.clear();
             // Return to waiting command
             this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
             this.gameState.setSelectedUnit(null);

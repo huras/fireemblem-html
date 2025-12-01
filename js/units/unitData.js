@@ -106,6 +106,29 @@ export function createSampleUnits() {
             ],
         }),
         
+        // Archer - Bow user, owned unit (blue team)
+        new Unit({
+            id: 'archer-blue',
+            name: 'Archer',
+            emoji: '🏹',
+            type: CONFIG.UNIT_TYPES.OWNED,
+            tileX: 7,
+            tileY: 5,
+            level: 1,
+            hp: 18,
+            maxHp: 18,
+            strength: 5,
+            skill: 6,
+            speed: 5,
+            luck: 4,
+            defense: 3,
+            resistance: 2,
+            movement: 5,
+            inventory: [
+                { id: 'iron-bow', name: 'Iron Bow', type: 'bow', might: 6, hit: 85, range: 2 },
+            ],
+        }),
+        
         // Rinkah - Axe user, enemy unit
         new Unit({
             id: 'rinkah',
@@ -152,6 +175,29 @@ export function createSampleUnits() {
             ],
         }),
         
+        // Chaser - Sword user, enemy unit that chases closest unit
+        new Unit({
+            id: 'chaser',
+            name: 'Chaser',
+            emoji: '⚔️',
+            type: CONFIG.UNIT_TYPES.ENEMY,
+            tileX: 15,
+            tileY: 10,
+            level: 1,
+            hp: 19,
+            maxHp: 19,
+            strength: 5,
+            skill: 7,
+            speed: 7,
+            luck: 4,
+            defense: 3,
+            resistance: 1,
+            movement: 6,
+            inventory: [
+                { id: 'iron-sword', name: 'Iron Sword', type: 'sword', might: 5, hit: 90, range: 1 },
+            ],
+        }),
+        
         // Healer - Staff user, allied unit (helps blue team)
         new Unit({
             id: 'healer1',
@@ -173,6 +219,29 @@ export function createSampleUnits() {
             movement: 5,
             inventory: [
                 { id: 'heal-staff', name: 'Heal Staff', type: 'staff', might: 0, hit: 100, range: 1, heal: 10 },
+            ],
+        }),
+        
+        // Archer - Bow user, allied unit (green team)
+        new Unit({
+            id: 'archer-green',
+            name: 'Archer',
+            emoji: '🏹',
+            type: CONFIG.UNIT_TYPES.ALLIED,
+            tileX: 9,
+            tileY: 5,
+            level: 1,
+            hp: 18,
+            maxHp: 18,
+            strength: 5,
+            skill: 6,
+            speed: 5,
+            luck: 4,
+            defense: 3,
+            resistance: 2,
+            movement: 5,
+            inventory: [
+                { id: 'iron-bow', name: 'Iron Bow', type: 'bow', might: 6, hit: 85, range: 2 },
             ],
         }),
     ];

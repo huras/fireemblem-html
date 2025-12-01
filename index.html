@@ -23,9 +23,51 @@
             border: 2px solid #333;
             border-bottom: none;
             color: #ffffff;
-            text-align: center;
             font-size: 18px;
             font-weight: bold;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        
+        #turn-indicator-left {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 16px;
+        }
+        
+        #turn-indicator-center {
+            flex: 1;
+            text-align: center;
+        }
+        
+        #turn-indicator-right {
+            flex: 1;
+            display: flex;
+            justify-content: flex-end;
+        }
+        
+        #skip-all-button {
+            padding: 5px 15px;
+            background-color: #333333;
+            border: 2px solid #ffffff;
+            color: #ffffff;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: bold;
+        }
+        
+        #skip-all-button:hover {
+            background-color: #555555;
+        }
+        
+        #skip-all-button:disabled {
+            background-color: #1a1a1a;
+            border-color: #555555;
+            color: #888888;
+            cursor: not-allowed;
         }
         #turn-indicator.player-turn {
             background-color: #003366;
@@ -137,7 +179,16 @@
     </style>
 </head>
 <body>
-    <div id="turn-indicator" class="player-turn">Player Turn</div>
+    <div id="turn-indicator" class="player-turn">
+        <div id="turn-indicator-left">
+            <span id="units-remaining-emoji">⚔️</span>
+            <span id="units-remaining-count">0</span>
+        </div>
+        <div id="turn-indicator-center">Player Turn</div>
+        <div id="turn-indicator-right">
+            <button id="skip-all-button">Skip All</button>
+        </div>
+    </div>
     <div id="game-container"></div>
     <script type="module" src="js/main.js"></script>
 </body>

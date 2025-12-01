@@ -132,6 +132,14 @@ export class ClickHandler {
             return;
         }
         
+        // Check if unit has already acted (e.g., after attacking)
+        if (selectedUnit.hasActed) {
+            debugLog(`Unit ${selectedUnit.name} has already acted, cannot perform more actions`);
+            this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+            this.gameState.setSelectedUnit(null);
+            return;
+        }
+        
         // Calculate range for selected unit
         const walkRange = this.rangeCalculator.calculateWalkRange(
             selectedUnit,

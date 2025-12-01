@@ -52,11 +52,20 @@ export class RangeVisualization {
     showCombinedRange(walkTiles, attackTiles, unitType) {
         debugLog(`Showing combined range: ${walkTiles.length} walk, ${attackTiles.length} attack`);
         
+        // Create a set of walk tile keys for quick lookup
+        const walkTileKeys = new Set(walkTiles.map(t => `${t.x},${t.y}`));
+        
+        // Filter out attack tiles that are already in walk range
+        // If a tile is both walkable and attackable, show only walk range
+        const attackOnlyTiles = attackTiles.filter(t => !walkTileKeys.has(`${t.x},${t.y}`));
+        
+        debugLog(`After filtering: ${walkTiles.length} walk, ${attackOnlyTiles.length} attack-only`);
+        
         // Show walk range first (lower z-index)
         this.showWalkRange(walkTiles, unitType);
         
-        // Show attack range (will overlay on walk range)
-        this.showAttackRange(attackTiles, unitType);
+        // Show only attack range tiles that are NOT in walk range
+        this.showAttackRange(attackOnlyTiles, unitType);
     }
     
     drawRangeOverlay(tiles, color, alpha) {

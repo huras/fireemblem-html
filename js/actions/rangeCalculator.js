@@ -52,11 +52,17 @@ export class RangeCalculator {
                 }
                 
                 // Check if another unit is blocking
+                // Units can never occupy same space (unless paired up)
                 if (this.unitManager.isUnitAt(newX, newY)) {
                     const blockingUnit = this.unitManager.getUnitAt(newX, newY);
-                    // Can't move through enemy units, but can move to allied/owned units for actions
-                    if (blockingUnit.type === CONFIG.UNIT_TYPES.ENEMY) {
-                        continue;
+                    // Check if units are paired up
+                    const isPaired = (unit && blockingUnit) && 
+                                   ((unit.pairedWith === blockingUnit.id) || 
+                                    (blockingUnit.pairedWith === unit.id));
+                    
+                    // Never allow passing through or ending on another unit unless paired
+                    if (!isPaired) {
+                        continue; // Blocked by another unit
                     }
                 }
                 
@@ -89,30 +95,28 @@ export class RangeCalculator {
         const weaponRange = unit.getAttackRange();
         
         // For each tile in walk range, check attack range from that position
+        // Show ALL tiles within weapon range, not just where enemies are
         for (const tile of walkRange) {
             // Check all tiles within weapon range
             for (let dx = -weaponRange; dx <= weaponRange; dx++) {
                 for (let dy = -weaponRange; dy <= weaponRange; dy++) {
                     // Only check tiles within actual range (not diagonal beyond range)
                     const distance = Math.abs(dx) + Math.abs(dy);
-                    if (distance > weaponRange) {
-                        continue;
+                    if (distance > weaponRange || distance === 0) {
+                        continue; // Skip if out of range or same tile
                     }
                     
                     const attackX = tile.x + dx;
                     const attackY = tile.y + dy;
                     
-                    // Check if there's an enemy unit at this position
-                    // Enemy depends on the unit's type (owned units attack enemy units, enemy units attack owned units)
-                    const targetUnit = this.unitManager.getUnitAt(attackX, attackY);
-                    if (targetUnit) {
-                        const isEnemy = (unit.type === CONFIG.UNIT_TYPES.OWNED && targetUnit.type === CONFIG.UNIT_TYPES.ENEMY) ||
-                                       (unit.type === CONFIG.UNIT_TYPES.ENEMY && targetUnit.type === CONFIG.UNIT_TYPES.OWNED) ||
-                                       (unit.type === CONFIG.UNIT_TYPES.ENEMY && targetUnit.type === CONFIG.UNIT_TYPES.ALLIED);
-                        if (isEnemy) {
-                            attackRange.add(`${attackX},${attackY}`);
-                        }
+                    // Check if tile exists and is valid
+                    const targetTile = this.mapSystem.getTileAt(attackX, attackY);
+                    if (!targetTile) {
+                        continue; // Tile doesn't exist
                     }
+                    
+                    // Add all tiles within weapon range (full attack range visualization)
+                    attackRange.add(`${attackX},${attackY}`);
                 }
             }
         }
@@ -122,22 +126,21 @@ export class RangeCalculator {
         for (let dx = -currentWeaponRange; dx <= currentWeaponRange; dx++) {
             for (let dy = -currentWeaponRange; dy <= currentWeaponRange; dy++) {
                 const distance = Math.abs(dx) + Math.abs(dy);
-                if (distance > currentWeaponRange) {
-                    continue;
+                if (distance > currentWeaponRange || distance === 0) {
+                    continue; // Skip if out of range or same tile
                 }
                 
                 const attackX = unit.tileX + dx;
                 const attackY = unit.tileY + dy;
                 
-                const targetUnit = this.unitManager.getUnitAt(attackX, attackY);
-                if (targetUnit) {
-                    const isEnemy = (unit.type === CONFIG.UNIT_TYPES.OWNED && targetUnit.type === CONFIG.UNIT_TYPES.ENEMY) ||
-                                   (unit.type === CONFIG.UNIT_TYPES.ENEMY && targetUnit.type === CONFIG.UNIT_TYPES.OWNED) ||
-                                   (unit.type === CONFIG.UNIT_TYPES.ENEMY && targetUnit.type === CONFIG.UNIT_TYPES.ALLIED);
-                    if (isEnemy) {
-                        attackRange.add(`${attackX},${attackY}`);
-                    }
+                // Check if tile exists and is valid
+                const targetTile = this.mapSystem.getTileAt(attackX, attackY);
+                if (!targetTile) {
+                    continue; // Tile doesn't exist
                 }
+                
+                // Add all tiles within weapon range (full attack range visualization)
+                attackRange.add(`${attackX},${attackY}`);
             }
         }
         

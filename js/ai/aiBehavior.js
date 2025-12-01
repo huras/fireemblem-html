@@ -4,6 +4,7 @@ export const AI_BEHAVIORS = {
     WAIT: 'wait',
     AGGRESSIVE: 'aggressive',
     DEFENSIVE: 'defensive',
+    CHASE: 'chase', // Always moves towards closest unit
 };
 
 export class AIBehavior {
@@ -88,6 +89,9 @@ export class AIBehavior {
                 
             case AI_BEHAVIORS.DEFENSIVE:
                 return this.defensiveAction(unitManager, rangeCalculator, movementSystem, mapSystem);
+                
+            case AI_BEHAVIORS.CHASE:
+                return this.chaseAction(unitManager, rangeCalculator, movementSystem, mapSystem);
                 
             case 'healing':
                 return this.healingAction(unitManager, rangeCalculator, movementSystem);
@@ -240,10 +244,14 @@ export class AIBehavior {
             
             debugLog(`Moving ${maxSteps} steps to (${targetTile.x}, ${targetTile.y})`);
             
+            // Create adjusted path that uses full movement range
+            const adjustedPath = path.slice(0, maxSteps + 1);
+            
             return {
                 type: 'move',
                 targetX: targetTile.x,
-                targetY: targetTile.y
+                targetY: targetTile.y,
+                path: adjustedPath // Pass the pre-calculated path
             };
         } else {
             debugLog(`A* pathfinding failed for ${this.unit.name}`);
@@ -255,8 +263,8 @@ export class AIBehavior {
     defensiveAction(unitManager, rangeCalculator, movementSystem, mapSystem) {
         debugLog(`${this.unit.name} acting defensively`);
         
-        // Find closest enemy
-        const enemies = unitManager.getOwnedUnits();
+        // For allied units, find enemy units (red team), NOT owned units (blue team)
+        const enemies = unitManager.getEnemyUnits();
         if (enemies.length === 0) {
             return this.waitAction();
         }
@@ -379,6 +387,130 @@ export class AIBehavior {
         return this.waitAction();
     }
     
+    chaseAction(unitManager, rangeCalculator, movementSystem, mapSystem) {
+        debugLog(`${this.unit.name} chasing closest unit`);
+        
+        // Find closest enemy (for enemy units, this means owned/allied units)
+        const enemies = unitManager.getOwnedUnits().concat(unitManager.getAlliedUnits());
+        if (enemies.length === 0) {
+            return this.waitAction();
+        }
+        
+        // Find closest enemy
+        let closestEnemy = null;
+        let closestDistance = Infinity;
+        
+        for (const enemy of enemies) {
+            const distance = Math.abs(this.unit.tileX - enemy.tileX) + 
+                           Math.abs(this.unit.tileY - enemy.tileY);
+            if (distance < closestDistance) {
+                closestDistance = distance;
+                closestEnemy = enemy;
+            }
+        }
+        
+        if (!closestEnemy) {
+            return this.waitAction();
+        }
+        
+        // Check if we can attack from current position
+        const weaponRange = this.unit.getAttackRange();
+        const currentDistance = Math.abs(this.unit.tileX - closestEnemy.tileX) + 
+                               Math.abs(this.unit.tileY - closestEnemy.tileY);
+        const canAttackFromCurrent = currentDistance <= weaponRange && currentDistance > 0;
+        
+        if (canAttackFromCurrent) {
+            // Can attack from current position!
+            debugLog(`${this.unit.name} can attack ${closestEnemy.name} from current position`);
+            return { 
+                type: 'attack', 
+                target: closestEnemy,
+                targetX: closestEnemy.tileX,
+                targetY: closestEnemy.tileY
+            };
+        }
+        
+        // Always move towards closest unit, even if not in attack range
+        debugLog(`${this.unit.name} moving towards ${closestEnemy.name} (distance: ${closestDistance})`);
+        const remainingMovement = this.unit.remainingMovement !== undefined ? this.unit.remainingMovement : this.unit.movement;
+        
+        debugLog(`Chaser ${this.unit.name} at (${this.unit.tileX}, ${this.unit.tileY}) with ${remainingMovement} movement, targeting ${closestEnemy.name} at (${closestEnemy.tileX}, ${closestEnemy.tileY})`);
+        
+        const path = movementSystem.findPath(
+            this.unit,
+            this.unit.tileX,
+            this.unit.tileY,
+            closestEnemy.tileX,
+            closestEnemy.tileY
+        );
+        
+        if (path && path.length > 1) {
+            const availableSteps = path.length - 1;
+            const maxSteps = Math.min(availableSteps, remainingMovement);
+            
+            debugLog(`Path found: ${path.length} tiles, ${availableSteps} steps available, will move ${maxSteps} steps`);
+            
+            if (maxSteps <= 0) {
+                debugLog(`Cannot move ${this.unit.name} - no movement remaining (has ${remainingMovement})`);
+                return this.waitAction();
+            }
+            
+            // Don't move to enemy's position - stop one tile before if possible
+            let targetTile = path[maxSteps];
+            let actualMaxSteps = maxSteps;
+            if (targetTile.x === closestEnemy.tileX && targetTile.y === closestEnemy.tileY && maxSteps > 1) {
+                actualMaxSteps = maxSteps - 1;
+                targetTile = path[actualMaxSteps];
+                debugLog(`Adjusted target tile to avoid enemy position: (${targetTile.x}, ${targetTile.y})`);
+            }
+            
+            debugLog(`Moving ${this.unit.name} ${actualMaxSteps} steps towards ${closestEnemy.name} to (${targetTile.x}, ${targetTile.y})`);
+            
+            // Create adjusted path that uses full movement range
+            const adjustedPath = path.slice(0, actualMaxSteps + 1);
+            
+            return {
+                type: 'move',
+                targetX: targetTile.x,
+                targetY: targetTile.y,
+                path: adjustedPath // Pass the pre-calculated path
+            };
+        } else {
+            debugLog(`A* pathfinding failed for ${this.unit.name} from (${this.unit.tileX}, ${this.unit.tileY}) to (${closestEnemy.tileX}, ${closestEnemy.tileY})`);
+            // Try to move in the general direction if pathfinding fails
+            const dx = closestEnemy.tileX - this.unit.tileX;
+            const dy = closestEnemy.tileY - this.unit.tileY;
+            
+            // Try moving in the direction of the enemy
+            let moveX = this.unit.tileX;
+            let moveY = this.unit.tileY;
+            
+            if (Math.abs(dx) > Math.abs(dy)) {
+                // Move horizontally
+                moveX += dx > 0 ? 1 : -1;
+            } else {
+                // Move vertically
+                moveY += dy > 0 ? 1 : -1;
+            }
+            
+            // Check if this tile is valid
+            const tile = mapSystem.getTileAt(moveX, moveY);
+            if (tile && tile.walkable && !unitManager.isUnitAt(moveX, moveY)) {
+                const distance = Math.abs(moveX - this.unit.tileX) + Math.abs(moveY - this.unit.tileY);
+                if (distance <= remainingMovement) {
+                    debugLog(`Fallback: Moving ${this.unit.name} towards enemy to (${moveX}, ${moveY})`);
+                    return {
+                        type: 'move',
+                        targetX: moveX,
+                        targetY: moveY
+                    };
+                }
+            }
+        }
+        
+        return this.waitAction();
+    }
+    
     healingAction(unitManager, rangeCalculator, movementSystem) {
         debugLog(`${this.unit.name} acting as healer`);
         
@@ -454,8 +586,19 @@ export class AIBehavior {
             
             // Must be within heal range and not on target's tile
             if (distanceToTarget <= healRange && distanceToTarget > 0) {
+                // Can't move to target's position or any occupied tile
                 if (walkTile.x === closestInjured.tileX && walkTile.y === closestInjured.tileY) {
                     continue; // Can't move to target's position
+                }
+                
+                // Check if this tile is occupied by another unit (unless paired)
+                const tileUnit = unitManager.getUnitAt(walkTile.x, walkTile.y);
+                if (tileUnit && tileUnit.id !== this.unit.id) {
+                    const isPaired = (this.unit.pairedWith === tileUnit.id) || 
+                                   (tileUnit.pairedWith === this.unit.id);
+                    if (!isPaired) {
+                        continue; // Tile is occupied, cannot move here
+                    }
                 }
                 
                 // Find path to this heal position

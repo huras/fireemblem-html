@@ -10,8 +10,14 @@ export class MovementSystem {
         debugLog('MovementSystem initialized');
     }
     
-    moveUnitTo(unit, targetX, targetY) {
+    moveUnitTo(unit, targetX, targetY, providedPath = null) {
         debugLog(`Moving unit ${unit.name} from (${unit.tileX}, ${unit.tileY}) to (${targetX}, ${targetY})`);
+        
+        // Check if unit has already acted (e.g., after attacking)
+        if (unit.hasActed) {
+            debugLog(`Unit ${unit.name} has already acted, cannot move`);
+            return false;
+        }
         
         // Check if unit is already moving
         if (this.movingUnits.has(unit.id)) {
@@ -23,15 +29,11 @@ export class MovementSystem {
         const remainingMovement = unit.remainingMovement !== undefined ? unit.remainingMovement : unit.movement;
         debugLog(`Unit ${unit.name} has ${remainingMovement} remaining movement`);
         
-        // Calculate Manhattan distance to verify target is reachable
-        const distance = Math.abs(unit.tileX - targetX) + Math.abs(unit.tileY - targetY);
-        if (distance > remainingMovement) {
-            debugLog(`Target (${targetX}, ${targetY}) is ${distance} steps away, but unit only has ${remainingMovement} movement`);
-            return false;
+        // Use provided path if available, otherwise find path
+        let path = providedPath;
+        if (!path) {
+            path = this.findPath(unit, unit.tileX, unit.tileY, targetX, targetY);
         }
-        
-        // Find path
-        const path = this.findPath(unit, unit.tileX, unit.tileY, targetX, targetY);
         
         if (!path || path.length === 0) {
             debugLog('No path found');
@@ -41,8 +43,16 @@ export class MovementSystem {
         // Check if path is within remaining movement
         const pathLength = path.length - 1; // -1 because first tile is current position
         if (pathLength > remainingMovement) {
-            debugLog(`Path length (${pathLength}) exceeds remaining movement (${remainingMovement})`);
-            return false;
+            // Path is longer than movement range - move as far as we can along the path
+            debugLog(`Path length (${pathLength}) exceeds remaining movement (${remainingMovement}), moving ${remainingMovement} steps`);
+            const maxSteps = remainingMovement;
+            const adjustedTargetTile = path[maxSteps];
+            
+            // Use the adjusted target instead
+            const adjustedPath = path.slice(0, maxSteps + 1);
+            debugLog(`Adjusted path: moving to (${adjustedTargetTile.x}, ${adjustedTargetTile.y})`);
+            this.animateMovement(unit, adjustedPath);
+            return true;
         }
         
         debugLog(`Path validated: ${pathLength} steps, unit has ${remainingMovement} movement - OK`);
@@ -55,21 +65,92 @@ export class MovementSystem {
     findPath(unit, startX, startY, targetX, targetY) {
         debugLog(`A* pathfinding: Finding path from (${startX}, ${startY}) to (${targetX}, ${targetY}) for ${unit ? unit.name : 'unknown unit'}`);
         
+        // Safety check
+        if (!unit) {
+            debugLog('ERROR: findPath called without unit parameter');
+            return null;
+        }
+        
+        // Check if target is occupied (unless paired)
+        const targetUnit = this.unitManager.getUnitAt(targetX, targetY);
+        let actualTargetX = targetX;
+        let actualTargetY = targetY;
+        if (targetUnit && targetUnit.id !== unit.id) {
+            const isPaired = (unit.pairedWith === targetUnit.id) || 
+                           (targetUnit.pairedWith === unit.id);
+            if (!isPaired) {
+                debugLog(`Target tile (${targetX}, ${targetY}) is occupied by ${targetUnit.name}, finding closest reachable tile`);
+                // Find closest reachable tile adjacent to target
+                const directions = [
+                    { x: 0, y: -1 }, { x: 1, y: 0 }, 
+                    { x: 0, y: 1 }, { x: -1, y: 0 }
+                ];
+                
+                let closestTile = null;
+                let closestDistance = Infinity;
+                
+                for (const dir of directions) {
+                    const adjX = targetX + dir.x;
+                    const adjY = targetY + dir.y;
+                    const tile = this.mapSystem.getTileAt(adjX, adjY);
+                    const blockingUnit = this.unitManager.getUnitAt(adjX, adjY);
+                    
+                    if (tile && tile.walkable && !blockingUnit) {
+                        const distance = Math.abs(startX - adjX) + Math.abs(startY - adjY);
+                        if (distance < closestDistance) {
+                            closestDistance = distance;
+                            closestTile = { x: adjX, y: adjY };
+                        }
+                    }
+                }
+                
+                if (closestTile) {
+                    actualTargetX = closestTile.x;
+                    actualTargetY = closestTile.y;
+                    debugLog(`Using closest reachable tile: (${actualTargetX}, ${actualTargetY})`);
+                } else {
+                    debugLog(`No reachable adjacent tile found, will try to pathfind as close as possible`);
+                    // Continue with original target - pathfinding will get as close as possible
+                }
+            }
+        }
+        
         // A* pathfinding algorithm
         const openSet = [{ x: startX, y: startY, g: 0, h: 0, f: 0, parent: null }];
         const closedSet = new Set();
-        const cameFrom = new Map();
         
         const getKey = (x, y) => `${x},${y}`;
         const heuristic = (x1, y1, x2, y2) => Math.abs(x1 - x2) + Math.abs(y1 - y2);
         
-        while (openSet.length > 0) {
+        // Safety limit to prevent infinite loops
+        const maxIterations = 10000;
+        let iterations = 0;
+        
+        // Track closest position reached if we can't reach exact target
+        let closestNode = null;
+        let closestDistance = Infinity;
+        
+        while (openSet.length > 0 && iterations < maxIterations) {
+            iterations++;
+            
             // Get node with lowest f score
             openSet.sort((a, b) => a.f - b.f);
             const current = openSet.shift();
             const currentKey = getKey(current.x, current.y);
             
-            if (current.x === targetX && current.y === targetY) {
+            // Skip if already in closed set (shouldn't happen, but safety check)
+            if (closedSet.has(currentKey)) {
+                continue;
+            }
+            
+            // Track closest node to target
+            const distanceToTarget = Math.abs(current.x - actualTargetX) + Math.abs(current.y - actualTargetY);
+            if (distanceToTarget < closestDistance) {
+                closestDistance = distanceToTarget;
+                closestNode = current;
+            }
+            
+            if (current.x === actualTargetX && current.y === actualTargetY) {
                 // Reconstruct path
                 const path = [];
                 let node = current;
@@ -77,7 +158,7 @@ export class MovementSystem {
                     path.unshift({ x: node.x, y: node.y });
                     node = node.parent;
                 }
-                debugLog(`Path found with ${path.length} steps`);
+                debugLog(`Path found with ${path.length} steps after ${iterations} iterations`);
                 return path;
             }
             
@@ -108,21 +189,19 @@ export class MovementSystem {
                 
                 // Check if occupied - units can never occupy same space (unless paired up)
                 const blockingUnit = this.unitManager.getUnitAt(neighborX, neighborY);
-                if (blockingUnit) {
+                if (blockingUnit && blockingUnit.id !== unit.id) {
                     // Check if units are paired up
-                    const isPaired = (unit && blockingUnit) && 
-                                   ((unit.pairedWith === blockingUnit.id) || 
-                                    (blockingUnit.pairedWith === unit.id));
+                    const isPaired = (unit.pairedWith === blockingUnit.id) || 
+                                   (blockingUnit.pairedWith === unit.id);
                     
-                    // Can only move to target if it's the final destination and not occupied
-                    // OR if units are paired up
-                    if (!(neighborX === targetX && neighborY === targetY) && !isPaired) {
-                        continue; // Blocked by another unit
+                    // Never allow passing through or ending on another unit unless paired
+                    if (!isPaired) {
+                        continue; // Blocked by another unit - cannot pass through or end on it
                     }
                 }
                 
                 const g = current.g + 1; // Movement cost
-                const h = heuristic(neighborX, neighborY, targetX, targetY);
+                const h = heuristic(neighborX, neighborY, actualTargetX, actualTargetY);
                 const f = g + h;
                 
                 // Check if already in open set
@@ -146,7 +225,24 @@ export class MovementSystem {
             }
         }
         
-        debugLog('No path found');
+        // If we couldn't reach exact target, return path to closest reachable position
+        if (closestNode && closestDistance > 0) {
+            debugLog(`Could not reach exact target (${actualTargetX}, ${actualTargetY}), returning path to closest position (${closestNode.x}, ${closestNode.y})`);
+            const path = [];
+            let node = closestNode;
+            while (node) {
+                path.unshift({ x: node.x, y: node.y });
+                node = node.parent;
+            }
+            debugLog(`Path found to closest position with ${path.length} steps after ${iterations} iterations`);
+            return path;
+        }
+        
+        if (iterations >= maxIterations) {
+            debugLog(`WARNING: A* pathfinding hit max iterations (${maxIterations}), aborting`);
+        } else {
+            debugLog('No path found - openSet exhausted');
+        }
         return null;
     }
     

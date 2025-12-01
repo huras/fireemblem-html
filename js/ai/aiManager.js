@@ -20,10 +20,14 @@ export class AIManager {
         // Initialize AI behaviors for all enemy units
         const enemyUnits = this.unitManager.getEnemyUnits();
         for (const unit of enemyUnits) {
-            // Default to aggressive behavior
-            const behavior = new AIBehavior(unit, AI_BEHAVIORS.AGGRESSIVE);
+            // Set chase behavior for chaser unit, aggressive for others
+            let behaviorType = AI_BEHAVIORS.AGGRESSIVE;
+            if (unit.id === 'chaser') {
+                behaviorType = AI_BEHAVIORS.CHASE;
+            }
+            const behavior = new AIBehavior(unit, behaviorType);
             this.aiBehaviors.set(unit.id, behavior);
-            debugLog(`Initialized AI for ${unit.name} with ${AI_BEHAVIORS.AGGRESSIVE} behavior`);
+            debugLog(`Initialized AI for ${unit.name} with ${behaviorType} behavior`);
         }
         
         // Initialize AI behaviors for all allied units
@@ -176,7 +180,8 @@ export class AIManager {
                 debugLog(`AI ${unit.name} attempting to move to (${action.targetX}, ${action.targetY})`);
                 debugLog(`Unit ${unit.name} current position: (${unit.tileX}, ${unit.tileY}), remaining movement: ${unit.remainingMovement}`);
                 
-                const moveSuccess = this.movementSystem.moveUnitTo(unit, action.targetX, action.targetY);
+                // Use provided path if available, otherwise let moveUnitTo find path
+                const moveSuccess = this.movementSystem.moveUnitTo(unit, action.targetX, action.targetY, action.path);
                 if (!moveSuccess) {
                     debugLog(`AI movement failed for ${unit.name}, marking as acted`);
                     unit.hasActed = true;

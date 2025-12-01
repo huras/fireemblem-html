@@ -49,8 +49,11 @@ export class HoverHandler {
             
             const unit = this.unitManager.getUnitAt(tileX, tileY);
             
-            // Clear previous visualization
-            this.rangeVisualization.clear();
+            // Clear previous visualization only if not in Action Definition state
+            // (ranges should persist when action menu is open)
+            if (!this.gameState.isPlayerActionDefinition()) {
+                this.rangeVisualization.clear();
+            }
             this.tooltip.hide();
             
             // Convert world coordinates to screen for tooltip positioning
@@ -71,6 +74,7 @@ export class HoverHandler {
             } else if (this.gameState.isPlayerActionDefinition()) {
                 // In Action Definition, ranges are already shown and cached
                 // No need to recalculate on hover - they're already displayed
+                // Ranges should persist while action menu is open
             }
         } catch (e) {
             // Catch any errors during hover to prevent crashes
@@ -125,7 +129,10 @@ export class HoverHandler {
     handleUnhover() {
         debugLog('Pointer unhovered');
         this.currentHoverTile = null;
-        this.rangeVisualization.clear();
+        // Don't clear ranges if in Action Definition state (action menu is open)
+        if (!this.gameState.isPlayerActionDefinition()) {
+            this.rangeVisualization.clear();
+        }
         this.tooltip.hide();
     }
 }

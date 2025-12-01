@@ -50,8 +50,8 @@ export class GameScene extends Phaser.Scene {
         
         // Initialize game systems
         this.gameState = new GameStateManager(this);
-        this.turnIndicator = new TurnIndicator();
         this.mapSystem = new MapSystem(this);
+        this.turnIndicator = new TurnIndicator(this);
         this.unitManager = new UnitManager(this);
         
         // Store references for easy access
@@ -125,7 +125,12 @@ export class GameScene extends Phaser.Scene {
                 this.updateSelectedUnitRanges();
             } else {
                 // Clear ranges when leaving Action Definition state
+                // (Action handlers will also clear ranges explicitly, but this ensures cleanup)
                 this.hoverHandler.rangeVisualization.clear();
+            }
+            // Update units remaining count
+            if (this.turnIndicator) {
+                this.turnIndicator.updateUnitsRemaining();
             }
         };
         
@@ -140,6 +145,9 @@ export class GameScene extends Phaser.Scene {
             }
             this.unitManager.unitRenderer.updateUnitVisualState(unit);
         }
+        
+        // Initialize turn indicator for first player turn
+        this.turnIndicator.setPlayerTurn();
         
         // Check for turn end
         this.checkTurnEnd();
@@ -234,6 +242,17 @@ export class GameScene extends Phaser.Scene {
             this.clickHandler.actionMenu.hide();
         }
         
+        // Refresh all player units - reset their turn for next cycle
+        const ownedUnits = this.unitManager.getOwnedUnits();
+        debugLog(`Refreshing ${ownedUnits.length} player units at end of player turn`);
+        for (const unit of ownedUnits) {
+            unit.hasActed = false;
+            unit.remainingMovement = unit.movement;
+            // Restore visual state (remove gray out, restore opacity)
+            this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            debugLog(`Refreshed unit ${unit.name}: hasActed=${unit.hasActed}, remainingMovement=${unit.remainingMovement}`);
+        }
+        
         // Check if ally units exist before switching
         const alliedUnits = this.unitManager.getAlliedUnits();
         if (alliedUnits.length === 0) {
@@ -251,6 +270,17 @@ export class GameScene extends Phaser.Scene {
         // Clear action menu
         if (this.clickHandler && this.clickHandler.actionMenu) {
             this.clickHandler.actionMenu.hide();
+        }
+        
+        // Refresh all ally units - reset their turn for next cycle
+        const alliedUnits = this.unitManager.getAlliedUnits();
+        debugLog(`Refreshing ${alliedUnits.length} ally units at end of ally turn`);
+        for (const unit of alliedUnits) {
+            unit.hasActed = false;
+            unit.remainingMovement = unit.movement;
+            // Restore visual state (remove gray out, restore opacity)
+            this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            debugLog(`Refreshed unit ${unit.name}: hasActed=${unit.hasActed}, remainingMovement=${unit.remainingMovement}`);
         }
         
         // Check if enemy units exist before switching
@@ -271,15 +301,17 @@ export class GameScene extends Phaser.Scene {
     }
     
     startAllyTurn() {
-        // Reset all ally units - restore visual state and allow them to act again
+        // Ally units should already be refreshed from endAllyTurn(), but ensure they're ready
         const alliedUnits = this.unitManager.getAlliedUnits();
+        debugLog('Ally turn started - ensuring all ally units are ready');
         for (const unit of alliedUnits) {
-            unit.hasActed = false;
-            unit.remainingMovement = unit.movement;
-            // Restore visual state (remove gray out, restore opacity)
-            this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            if (unit.hasActed) {
+                debugLog(`Unit ${unit.name} still marked as acted, refreshing`);
+                unit.hasActed = false;
+                unit.remainingMovement = unit.movement;
+                this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            }
         }
-        debugLog('Ally turn started - all ally units restored');
         
         // Reset game state to waiting command
         this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
@@ -343,6 +375,17 @@ export class GameScene extends Phaser.Scene {
             this.clickHandler.actionMenu.hide();
         }
         
+        // Refresh all enemy units - reset their turn for next cycle
+        const enemyUnits = this.unitManager.getEnemyUnits();
+        debugLog(`Refreshing ${enemyUnits.length} enemy units at end of enemy turn`);
+        for (const unit of enemyUnits) {
+            unit.hasActed = false;
+            unit.remainingMovement = unit.movement;
+            // Restore visual state (remove gray out, restore opacity)
+            this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            debugLog(`Refreshed unit ${unit.name}: hasActed=${unit.hasActed}, remainingMovement=${unit.remainingMovement}`);
+        }
+        
         // Check if player units exist before switching
         const ownedUnits = this.unitManager.getOwnedUnits();
         if (ownedUnits.length === 0) {
@@ -357,29 +400,31 @@ export class GameScene extends Phaser.Scene {
         this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
         this.gameState.setSelectedUnit(null);
         
-        // Reset all player units - restore visual state and allow them to act again
-        debugLog(`Resetting ${ownedUnits.length} player units`);
+        // Player units should already be refreshed from endPlayerTurn(), but ensure they're ready
+        debugLog(`Ensuring ${ownedUnits.length} player units are ready for their turn`);
         for (const unit of ownedUnits) {
-            debugLog(`Resetting unit ${unit.name}: hasActed was ${unit.hasActed}, setting to false`);
-            unit.hasActed = false;
-            unit.remainingMovement = unit.movement;
-            // Restore visual state (remove gray out, restore opacity)
-            this.unitManager.unitRenderer.updateUnitVisualState(unit);
-            debugLog(`Unit ${unit.name} reset: hasActed=${unit.hasActed}, remainingMovement=${unit.remainingMovement}`);
+            if (unit.hasActed) {
+                debugLog(`Unit ${unit.name} still marked as acted, refreshing`);
+                unit.hasActed = false;
+                unit.remainingMovement = unit.movement;
+                this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            }
         }
-        debugLog('Player turn started - all player units restored');
+        debugLog('Player turn started - all player units ready');
     }
     
     startEnemyTurn() {
-        // Reset all enemy units - restore visual state and allow them to act again
+        // Enemy units should already be refreshed from endAllyTurn(), but ensure they're ready
         const enemyUnits = this.unitManager.getEnemyUnits();
+        debugLog('Enemy turn started - ensuring all enemy units are ready');
         for (const unit of enemyUnits) {
-            unit.hasActed = false;
-            unit.remainingMovement = unit.movement;
-            // Restore visual state (remove gray out, restore opacity)
-            this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            if (unit.hasActed) {
+                debugLog(`Unit ${unit.name} still marked as acted, refreshing`);
+                unit.hasActed = false;
+                unit.remainingMovement = unit.movement;
+                this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            }
         }
-        debugLog('Enemy turn started - all enemy units restored');
     }
     
     processAITurn() {
