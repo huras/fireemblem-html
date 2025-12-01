@@ -418,6 +418,11 @@ export class MovementSystem {
                 unit._originalPosition = { x: moveData.originalX, y: moveData.originalY, remainingMovement: moveData.originalRemainingMovement };
             }
             
+            // Update persistent enemy attack ranges after any unit moves
+            if (this.scene.hoverHandler && this.scene.hoverHandler.rangeVisualization) {
+                this.scene.hoverHandler.rangeVisualization.updatePersistentEnemyAttackRanges(this.unitManager);
+            }
+            
             // Call completion callback if set
             if (onComplete) {
                 onComplete();

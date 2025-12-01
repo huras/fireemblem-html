@@ -181,6 +181,25 @@ export class ActionMenu {
     showAttackMenu(selectedUnit, targetUnit, tileX, tileY) {
         debugLog(`Showing attack menu for ${selectedUnit.name} -> ${targetUnit.name}`);
         
+        // First check if unit can attack from current position
+        const weaponRange = selectedUnit.getAttackRange();
+        const isBow = selectedUnit.inventory.length > 0 && selectedUnit.inventory[0].type === 'bow';
+        const currentDistance = Math.abs(selectedUnit.tileX - targetUnit.tileX) + 
+                               Math.abs(selectedUnit.tileY - targetUnit.tileY);
+        const canAttackFromCurrent = currentDistance > 0 && 
+                                   currentDistance <= weaponRange && 
+                                   (!isBow || currentDistance > 1);
+        
+        if (canAttackFromCurrent) {
+            // Can attack from current position, show combat preview
+            debugLog(`Unit can attack from current position (distance: ${currentDistance})`);
+            this.showCombatPreview(selectedUnit, targetUnit);
+            return;
+        }
+        
+        // Cannot attack from current position, need to move to a valid attack position
+        debugLog(`Cannot attack from current position (distance: ${currentDistance}, range: ${weaponRange}), finding attack position`);
+        
         // Check if in range
         const walkRange = this.rangeCalculator.calculateWalkRange(
             selectedUnit,
@@ -191,86 +210,88 @@ export class ActionMenu {
         const inAttackRange = this.rangeCalculator.isInRange(tileX, tileY, attackRange);
         
         if (!inAttackRange) {
-            // Need to move closer - find a position within movement range that can attack
-            debugLog('Not in attack range, finding attack position');
-            const weaponRange = selectedUnit.getAttackRange();
-            const remainingMovement = selectedUnit.remainingMovement !== undefined ? selectedUnit.remainingMovement : selectedUnit.movement;
-            
-            // Find best attack position: a tile within movement range that can attack the enemy
-            let bestAttackPosition = null;
-            let shortestPath = null;
-            let shortestDistance = Infinity;
-            
-            // Check all tiles in walk range
-            for (const walkTile of walkRange) {
-                // Check if this tile can attack the enemy
-                const distanceToEnemy = Math.abs(walkTile.x - targetUnit.tileX) + 
-                                       Math.abs(walkTile.y - targetUnit.tileY);
-                
-                // Must be within weapon range and not on the enemy's tile
-                if (distanceToEnemy <= weaponRange && distanceToEnemy > 0) {
-                    // Check if tile is not occupied (can't move to enemy's position or any occupied tile)
-                    if (walkTile.x === targetUnit.tileX && walkTile.y === targetUnit.tileY) {
-                        continue; // Can't move to enemy's position
-                    }
-                    
-                    // Check if this tile is occupied by another unit (unless paired)
-                    const tileUnit = this.unitManager.getUnitAt(walkTile.x, walkTile.y);
-                    if (tileUnit && tileUnit.id !== selectedUnit.id) {
-                        const isPaired = (selectedUnit.pairedWith === tileUnit.id) || 
-                                       (tileUnit.pairedWith === selectedUnit.id);
-                        if (!isPaired) {
-                            continue; // Tile is occupied, cannot move here
-                        }
-                    }
-                    
-                    // Find path to this attack position
-                    const path = this.movementSystem.findPath(
-                        selectedUnit,
-                        selectedUnit.tileX,
-                        selectedUnit.tileY,
-                        walkTile.x,
-                        walkTile.y
-                    );
-                    
-                    if (path && path.length > 1) {
-                        const pathLength = path.length - 1;
-                        if (pathLength <= remainingMovement && pathLength < shortestDistance) {
-                            shortestDistance = pathLength;
-                            shortestPath = path;
-                            bestAttackPosition = walkTile;
-                        }
-                    }
-                }
-            }
-            
-            if (bestAttackPosition && shortestPath) {
-                // Move to the best attack position
-                const maxSteps = Math.min(shortestPath.length - 1, remainingMovement);
-                const targetTile = shortestPath[maxSteps];
-                
-                debugLog(`Moving ${selectedUnit.name} to (${targetTile.x}, ${targetTile.y}) to attack ${targetUnit.name}`);
-                
-                // Store callback for after movement
-                const moveSuccess = this.movementSystem.moveUnitTo(selectedUnit, targetTile.x, targetTile.y);
-                if (moveSuccess) {
-                    const moveData = this.movementSystem.movingUnits.get(selectedUnit.id);
-                    if (moveData) {
-                        moveData.onComplete = () => {
-                            debugLog('Movement complete, showing combat preview');
-                            this.showCombatPreview(selectedUnit, targetUnit);
-                        };
-                    }
-                } else {
-                    debugLog('Could not move to attack position');
-                }
-            } else {
-                debugLog('Could not find valid attack position within movement range');
-            }
+            // Enemy is not in attack range from any reachable position
+            debugLog('Enemy not in attack range from any reachable position');
             return;
         }
         
-        this.showCombatPreview(selectedUnit, targetUnit);
+        // Enemy is in attack range from some reachable position, but unit cannot attack from current position
+        // Need to move to a valid attack position
+        debugLog('Enemy is in attack range, but unit cannot attack from current position. Finding attack position.');
+        const remainingMovement = selectedUnit.remainingMovement !== undefined ? selectedUnit.remainingMovement : selectedUnit.movement;
+        
+        // Find best attack position: a tile within movement range that can attack the enemy
+        let bestAttackPosition = null;
+        let shortestPath = null;
+        let shortestDistance = Infinity;
+        
+        // Check all tiles in walk range
+        for (const walkTile of walkRange) {
+            // Check if this tile can attack the enemy
+            const distanceToEnemy = Math.abs(walkTile.x - targetUnit.tileX) + 
+                                   Math.abs(walkTile.y - targetUnit.tileY);
+            
+            // Must be within weapon range and not on the enemy's tile
+            // For bows, also skip adjacent tiles (distance 1)
+            if (distanceToEnemy <= weaponRange && distanceToEnemy > 0 && (!isBow || distanceToEnemy > 1)) {
+                // Check if tile is not occupied (can't move to enemy's position or any occupied tile)
+                if (walkTile.x === targetUnit.tileX && walkTile.y === targetUnit.tileY) {
+                    continue; // Can't move to enemy's position
+                }
+                
+                // Check if this tile is occupied by another unit (unless paired)
+                const tileUnit = this.unitManager.getUnitAt(walkTile.x, walkTile.y);
+                if (tileUnit && tileUnit.id !== selectedUnit.id) {
+                    const isPaired = (selectedUnit.pairedWith === tileUnit.id) || 
+                                   (tileUnit.pairedWith === selectedUnit.id);
+                    if (!isPaired) {
+                        continue; // Tile is occupied, cannot move here
+                    }
+                }
+                
+                // Find path to this attack position
+                const path = this.movementSystem.findPath(
+                    selectedUnit,
+                    selectedUnit.tileX,
+                    selectedUnit.tileY,
+                    walkTile.x,
+                    walkTile.y
+                );
+                
+                if (path && path.length > 1) {
+                    const pathLength = path.length - 1;
+                    if (pathLength <= remainingMovement && pathLength < shortestDistance) {
+                        shortestDistance = pathLength;
+                        shortestPath = path;
+                        bestAttackPosition = walkTile;
+                    }
+                }
+            }
+        }
+        
+        if (bestAttackPosition && shortestPath) {
+            // Move to the best attack position
+            const maxSteps = Math.min(shortestPath.length - 1, remainingMovement);
+            const targetTile = shortestPath[maxSteps];
+            
+            debugLog(`Moving ${selectedUnit.name} to (${targetTile.x}, ${targetTile.y}) to attack ${targetUnit.name}`);
+            
+            // Store callback for after movement
+            const moveSuccess = this.movementSystem.moveUnitTo(selectedUnit, targetTile.x, targetTile.y);
+            if (moveSuccess) {
+                const moveData = this.movementSystem.movingUnits.get(selectedUnit.id);
+                if (moveData) {
+                    moveData.onComplete = () => {
+                        debugLog('Movement complete, showing combat preview');
+                        this.showCombatPreview(selectedUnit, targetUnit);
+                    };
+                }
+            } else {
+                debugLog('Could not move to attack position');
+            }
+        } else {
+            debugLog('Could not find valid attack position within movement range');
+        }
     }
     
     showCombatPreview(selectedUnit, targetUnit) {
@@ -321,17 +342,16 @@ export class ActionMenu {
                 tileX, 
                 tileY,
                 () => {
-                    debugLog('Movement complete, executing attack');
-                    const prediction = this.combatSystem.calculateCombat(selectedUnit, targetUnit);
-                    this.handleAttackExecute(selectedUnit, targetUnit, prediction);
+                    debugLog('Movement complete, showing combat preview');
+                    this.showCombatPreview(selectedUnit, targetUnit);
                 }
             );
             if (!closestPos) {
                 debugLog('Could not find valid position for attack');
             }
         } else {
-            const prediction = this.combatSystem.calculateCombat(selectedUnit, targetUnit);
-            this.handleAttackExecute(selectedUnit, targetUnit, prediction);
+            // Show combat preview modal before executing attack
+            this.showCombatPreview(selectedUnit, targetUnit);
         }
     }
     
@@ -573,17 +593,29 @@ export class ActionMenu {
             duration: 500,
             ease: 'Power2',
             onUpdate: () => {
+                // Check if HP bar still exists (unit might have been removed)
+                const currentHpBar = this.unitManager.unitRenderer.hpBars.get(unit.id);
+                if (!currentHpBar || !currentHpBar.foreground) {
+                    return; // HP bar was destroyed, stop updating
+                }
+                
                 const currentWidth = tweenTarget.width;
-                hpBar.foreground.setSize(currentWidth, 4);
+                currentHpBar.foreground.setSize(currentWidth, 4);
                 // Update color if HP drops below thresholds
                 const currentPercent = currentWidth / barWidth;
                 const currentColor = currentPercent > 0.5 ? 0x00ff00 : (currentPercent > 0.25 ? 0xffff00 : 0xff0000);
-                hpBar.foreground.setFillStyle(currentColor);
+                currentHpBar.foreground.setFillStyle(currentColor);
             },
             onComplete: () => {
+                // Check if HP bar still exists (unit might have been removed)
+                const currentHpBar = this.unitManager.unitRenderer.hpBars.get(unit.id);
+                if (!currentHpBar || !currentHpBar.foreground) {
+                    return; // HP bar was destroyed, don't try to update
+                }
+                
                 // Ensure final size and color
-                hpBar.foreground.setSize(newWidth, 4);
-                hpBar.foreground.setFillStyle(hpColor);
+                currentHpBar.foreground.setSize(newWidth, 4);
+                currentHpBar.foreground.setFillStyle(hpColor);
             }
         });
     }

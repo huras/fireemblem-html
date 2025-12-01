@@ -142,9 +142,10 @@ export class AIBehavior {
         
         // Check if enemy is in attack range from current position
         const weaponRange = this.unit.getAttackRange();
+        const isBow = this.unit.inventory.length > 0 && this.unit.inventory[0].type === 'bow';
         const currentDistance = Math.abs(this.unit.tileX - closestEnemy.tileX) + 
                                Math.abs(this.unit.tileY - closestEnemy.tileY);
-        const canAttackFromCurrent = currentDistance <= weaponRange && currentDistance > 0;
+        const canAttackFromCurrent = currentDistance <= weaponRange && currentDistance > 0 && (!isBow || currentDistance > 1);
         
         if (canAttackFromCurrent) {
             // Can attack from current position!
@@ -174,10 +175,21 @@ export class AIBehavior {
                                    Math.abs(walkTile.y - closestEnemy.tileY);
             
             // Must be within weapon range and not on the enemy's tile
-            if (distanceToEnemy <= weaponRange && distanceToEnemy > 0) {
+            // For bows, also skip adjacent tiles (distance 1)
+            if (distanceToEnemy <= weaponRange && distanceToEnemy > 0 && (!isBow || distanceToEnemy > 1)) {
                 // Check if tile is not occupied (can't move to enemy's position)
                 if (walkTile.x === closestEnemy.tileX && walkTile.y === closestEnemy.tileY) {
                     continue; // Can't move to enemy's position
+                }
+                
+                // Check if this tile is occupied by another unit (unless paired)
+                const tileUnit = unitManager.getUnitAt(walkTile.x, walkTile.y);
+                if (tileUnit && tileUnit.id !== this.unit.id) {
+                    const isPaired = (this.unit.pairedWith === tileUnit.id) || 
+                                   (tileUnit.pairedWith === this.unit.id);
+                    if (!isPaired) {
+                        continue; // Tile is occupied, cannot move here
+                    }
                 }
                 
                 // Find path to this attack position
@@ -294,22 +306,105 @@ export class AIBehavior {
         );
         const attackRange = rangeCalculator.calculateAttackRange(this.unit, walkRange);
         
-        // Check if enemy is in attack range
-        const canAttack = rangeCalculator.isInRange(
-            closestEnemy.tileX, 
-            closestEnemy.tileY, 
-            attackRange
-        );
+        // Check if enemy is in attack range from CURRENT position first
+        const weaponRange = this.unit.getAttackRange();
+        const isBow = this.unit.inventory.length > 0 && this.unit.inventory[0].type === 'bow';
+        const currentDistance = Math.abs(this.unit.tileX - closestEnemy.tileX) + 
+                               Math.abs(this.unit.tileY - closestEnemy.tileY);
+        const canAttackFromCurrent = currentDistance <= weaponRange && currentDistance > 0 && (!isBow || currentDistance > 1);
         
-        if (canAttack) {
-            // Attack if in range
+        if (canAttackFromCurrent) {
+            // Can attack from current position!
+            debugLog(`${this.unit.name} can attack ${closestEnemy.name} from current position (distance: ${currentDistance}, range: ${weaponRange})`);
             return { 
                 type: 'attack', 
                 target: closestEnemy,
                 targetX: closestEnemy.tileX,
                 targetY: closestEnemy.tileY
             };
-        } else {
+        }
+        
+        // Check if enemy is in attack range from any position we can reach
+        const canAttackAfterMove = rangeCalculator.isInRange(
+            closestEnemy.tileX, 
+            closestEnemy.tileY, 
+            attackRange
+        );
+        
+        if (canAttackAfterMove) {
+            // Need to move to a position to attack from
+            debugLog(`Finding attack position for ${this.unit.name} to attack ${closestEnemy.name}`);
+            const remainingMovement = this.unit.remainingMovement !== undefined ? this.unit.remainingMovement : this.unit.movement;
+            
+            // Find best attack position: a tile within movement range that can attack the enemy
+            let bestAttackPosition = null;
+            let shortestPath = null;
+            let shortestDistance = Infinity;
+            
+            // Check all tiles in walk range
+            for (const walkTile of walkRange) {
+                // Check if this tile can attack the enemy
+                const distanceToEnemy = Math.abs(walkTile.x - closestEnemy.tileX) + 
+                                       Math.abs(walkTile.y - closestEnemy.tileY);
+                
+                // Must be within weapon range and not on the enemy's tile
+                // For bows, also skip adjacent tiles (distance 1)
+                if (distanceToEnemy <= weaponRange && distanceToEnemy > 0 && (!isBow || distanceToEnemy > 1)) {
+                    // Check if tile is not occupied (can't move to enemy's position)
+                    if (walkTile.x === closestEnemy.tileX && walkTile.y === closestEnemy.tileY) {
+                        continue; // Can't move to enemy's position
+                    }
+                    
+                    // Check if this tile is occupied by another unit (unless paired)
+                    const tileUnit = unitManager.getUnitAt(walkTile.x, walkTile.y);
+                    if (tileUnit && tileUnit.id !== this.unit.id) {
+                        const isPaired = (this.unit.pairedWith === tileUnit.id) || 
+                                       (tileUnit.pairedWith === this.unit.id);
+                        if (!isPaired) {
+                            continue; // Tile is occupied, cannot move here
+                        }
+                    }
+                    
+                    // Find path to this attack position
+                    const path = movementSystem.findPath(
+                        this.unit,
+                        this.unit.tileX,
+                        this.unit.tileY,
+                        walkTile.x,
+                        walkTile.y
+                    );
+                    
+                    if (path && path.length > 1) {
+                        const pathLength = path.length - 1;
+                        if (pathLength <= remainingMovement && pathLength < shortestDistance) {
+                            shortestDistance = pathLength;
+                            shortestPath = path;
+                            bestAttackPosition = walkTile;
+                        }
+                    }
+                }
+            }
+            
+            if (bestAttackPosition && shortestPath) {
+                // Move to the best attack position
+                const maxSteps = Math.min(shortestPath.length - 1, remainingMovement);
+                const targetTile = shortestPath[maxSteps];
+                
+                debugLog(`Found attack position: (${bestAttackPosition.x}, ${bestAttackPosition.y}) at distance ${shortestDistance} steps`);
+                debugLog(`Moving ${this.unit.name} to (${targetTile.x}, ${targetTile.y}) to attack ${closestEnemy.name}`);
+                
+                return {
+                    type: 'move',
+                    targetX: targetTile.x,
+                    targetY: targetTile.y,
+                    attackAfterMove: true,
+                    attackTarget: closestEnemy
+                };
+            }
+        }
+        
+        // Can't attack, so move
+        {
             // Move away from enemy if too close, or towards if safe
             const safeDistance = 3; // Preferred distance
             if (closestDistance < safeDistance) {
@@ -415,9 +510,10 @@ export class AIBehavior {
         
         // Check if we can attack from current position
         const weaponRange = this.unit.getAttackRange();
+        const isBow = this.unit.inventory.length > 0 && this.unit.inventory[0].type === 'bow';
         const currentDistance = Math.abs(this.unit.tileX - closestEnemy.tileX) + 
                                Math.abs(this.unit.tileY - closestEnemy.tileY);
-        const canAttackFromCurrent = currentDistance <= weaponRange && currentDistance > 0;
+        const canAttackFromCurrent = currentDistance <= weaponRange && currentDistance > 0 && (!isBow || currentDistance > 1);
         
         if (canAttackFromCurrent) {
             // Can attack from current position!
@@ -523,9 +619,40 @@ export class AIBehavior {
         
         const healRange = healStaff.range || 1;
         
-        // Find injured blue team (owned) units
-        const ownedUnits = unitManager.getOwnedUnits();
-        const injuredUnits = ownedUnits.filter(unit => unit.hp < unit.maxHp);
+        // First, prioritize healing units from the healer's own team
+        let injuredUnits = [];
+        
+        // Get units from healer's own team
+        let ownTeamUnits = [];
+        if (this.unit.type === CONFIG.UNIT_TYPES.ALLIED) {
+            ownTeamUnits = unitManager.getAlliedUnits();
+        } else if (this.unit.type === CONFIG.UNIT_TYPES.OWNED) {
+            ownTeamUnits = unitManager.getOwnedUnits();
+        }
+        
+        // Filter for injured units from own team
+        const injuredOwnTeam = ownTeamUnits.filter(unit => unit.id !== this.unit.id && unit.hp < unit.maxHp);
+        
+        if (injuredOwnTeam.length > 0) {
+            // Prioritize own team units
+            injuredUnits = injuredOwnTeam;
+            debugLog(`${this.unit.name} prioritizing healing own team (${this.unit.type}) units`);
+        } else {
+            // If no injured units from own team, check other friendly teams
+            if (this.unit.type === CONFIG.UNIT_TYPES.ALLIED) {
+                // Allied healer can also heal owned units
+                const ownedUnits = unitManager.getOwnedUnits();
+                injuredUnits = ownedUnits.filter(unit => unit.hp < unit.maxHp);
+            } else if (this.unit.type === CONFIG.UNIT_TYPES.OWNED) {
+                // Owned healer can also heal allied units
+                const alliedUnits = unitManager.getAlliedUnits();
+                injuredUnits = alliedUnits.filter(unit => unit.hp < unit.maxHp);
+            }
+            
+            if (injuredUnits.length > 0) {
+                debugLog(`${this.unit.name} no injured own team units, healing other friendly team`);
+            }
+        }
         
         if (injuredUnits.length === 0) {
             debugLog('No injured units to heal, waiting');

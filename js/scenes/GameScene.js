@@ -168,11 +168,96 @@ export class GameScene extends Phaser.Scene {
             this.cameras.main.centerOn(centerX, centerY);
         }
         
+        // Initialize grid graphics
+        this.gridGraphics = this.add.graphics();
+        this.gridGraphics.setDepth(1); // Above tiles, below units
+        // Ensure grid graphics uses world coordinates
+        this.gridGraphics.setScrollFactor(1, 1);
+        
+        // Set up grid toggle checkbox
+        this.setupGridToggle();
+        
+        // Draw initial grid
+        this.updateGrid();
+        
         debugLog('GameScene initialized');
+    }
+    
+    setupGridToggle() {
+        const gridToggle = document.getElementById('grid-toggle');
+        if (gridToggle) {
+            gridToggle.checked = CONFIG.SHOW_GRID;
+            gridToggle.addEventListener('change', (e) => {
+                CONFIG.SHOW_GRID = e.target.checked;
+                this.updateGrid();
+                debugLog(`Grid visibility: ${CONFIG.SHOW_GRID}`);
+            });
+        }
+    }
+    
+    updateGrid() {
+        if (!this.gridGraphics) {
+            return;
+        }
+        
+        this.gridGraphics.clear();
+        
+        if (!CONFIG.SHOW_GRID) {
+            return;
+        }
+        
+        // Get camera world view bounds (this gives us the actual visible world area)
+        const camera = this.cameras.main;
+        const cameraWorldView = camera.worldView;
+        
+        // Calculate visible world bounds with padding
+        const padding = CONFIG.TILE_DISPLAY_SIZE * 2; // Extra padding to ensure grid extends beyond view
+        const worldLeft = cameraWorldView.x - padding;
+        const worldRight = cameraWorldView.x + cameraWorldView.width + padding;
+        const worldTop = cameraWorldView.y - padding;
+        const worldBottom = cameraWorldView.y + cameraWorldView.height + padding;
+        
+        // Calculate tile bounds (convert world coordinates to tile coordinates)
+        const startTileX = Math.floor(worldLeft / CONFIG.TILE_DISPLAY_SIZE);
+        const endTileX = Math.ceil(worldRight / CONFIG.TILE_DISPLAY_SIZE);
+        const startTileY = Math.floor(worldTop / CONFIG.TILE_DISPLAY_SIZE);
+        const endTileY = Math.ceil(worldBottom / CONFIG.TILE_DISPLAY_SIZE);
+        
+        // Draw grid lines
+        this.gridGraphics.lineStyle(1, 0xFFFFFF, 0.5);
+        
+        // Calculate pixel bounds for grid lines
+        const startPixelX = startTileX * CONFIG.TILE_DISPLAY_SIZE;
+        const endPixelX = endTileX * CONFIG.TILE_DISPLAY_SIZE;
+        const startPixelY = startTileY * CONFIG.TILE_DISPLAY_SIZE;
+        const endPixelY = endTileY * CONFIG.TILE_DISPLAY_SIZE;
+        
+        // Draw vertical lines (at tile boundaries)
+        for (let x = startTileX; x <= endTileX; x++) {
+            const pixelX = x * CONFIG.TILE_DISPLAY_SIZE;
+            this.gridGraphics.moveTo(pixelX, startPixelY);
+            this.gridGraphics.lineTo(pixelX, endPixelY);
+        }
+        
+        // Draw horizontal lines (at tile boundaries)
+        for (let y = startTileY; y <= endTileY; y++) {
+            const pixelY = y * CONFIG.TILE_DISPLAY_SIZE;
+            this.gridGraphics.moveTo(startPixelX, pixelY);
+            this.gridGraphics.lineTo(endPixelX, pixelY);
+        }
+        
+        this.gridGraphics.strokePath();
     }
 
     update() {
         // Ranges are only recalculated when needed, not every frame
+        
+        // Update grid if camera moved (only if grid is visible)
+        if (CONFIG.SHOW_GRID && this.gridGraphics) {
+            // Always update grid to ensure it covers the visible area
+            // (This is cheap since we only draw visible tiles)
+            this.updateGrid();
+        }
     }
     
     checkTurnEnd() {

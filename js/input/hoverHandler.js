@@ -10,6 +10,7 @@ export class HoverHandler {
         this.unitManager = unitManager;
         this.rangeCalculator = rangeCalculator;
         this.rangeVisualization = new RangeVisualization(scene);
+        this.rangeVisualization.setRangeCalculator(rangeCalculator);
         this.tooltip = new Tooltip(scene);
         
         this.currentHoverTile = null;
@@ -51,8 +52,9 @@ export class HoverHandler {
             
             // Clear previous visualization only if not in Action Definition state
             // (ranges should persist when action menu is open)
+            // Don't clear persistent enemy attack ranges
             if (!this.gameState.isPlayerActionDefinition()) {
-                this.rangeVisualization.clear();
+                this.rangeVisualization.clear(false); // false = don't clear persistent enemy attack
             }
             this.tooltip.hide();
             
@@ -110,6 +112,8 @@ export class HoverHandler {
                 this.rangeVisualization.showCombinedRange(walkRange, attackRange, CONFIG.UNIT_TYPES.OWNED);
             } else if (unit.type === CONFIG.UNIT_TYPES.ENEMY) {
                 // Show walk reach brown and attack reach purple
+                // But don't override persistent enemy attack range if it's already shown for this enemy
+                if (!this.rangeVisualization.hasPersistentEnemyAttack(unit.id)) {
                 const walkRange = this.rangeCalculator.calculateWalkRange(
                     unit,
                     unit.tileX,
@@ -117,6 +121,7 @@ export class HoverHandler {
                 );
                 const attackRange = this.rangeCalculator.calculateAttackRange(unit, walkRange);
                 this.rangeVisualization.showCombinedRange(walkRange, attackRange, CONFIG.UNIT_TYPES.ENEMY);
+                }
             }
         }
     }
@@ -130,8 +135,9 @@ export class HoverHandler {
         debugLog('Pointer unhovered');
         this.currentHoverTile = null;
         // Don't clear ranges if in Action Definition state (action menu is open)
+        // Don't clear persistent enemy attack ranges
         if (!this.gameState.isPlayerActionDefinition()) {
-            this.rangeVisualization.clear();
+            this.rangeVisualization.clear(false); // false = don't clear persistent enemy attack
         }
         this.tooltip.hide();
     }

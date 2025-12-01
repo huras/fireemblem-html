@@ -201,10 +201,11 @@ export class AIManager {
                             debugLog(`${unit.name} will attack ${action.attackTarget.name} after movement`);
                             // Check if still in range
                             const weaponRange = unit.getAttackRange();
+                            const isBow = unit.inventory.length > 0 && unit.inventory[0].type === 'bow';
                             const distance = Math.abs(unit.tileX - action.attackTarget.tileX) + 
                                            Math.abs(unit.tileY - action.attackTarget.tileY);
                             
-                            if (distance <= weaponRange && distance > 0) {
+                            if (distance <= weaponRange && distance > 0 && (!isBow || distance > 1)) {
                                 // Execute attack
                                 this.executeAIAction(unit, {
                                     type: 'attack',
@@ -255,19 +256,57 @@ export class AIManager {
                 break;
                 
             case 'attack':
+                // Validate weapon range before executing attack
+                if (!action.target) {
+                    debugLog(`AI attack cancelled: target is null for ${unit.name}`);
+                    unit.hasActed = true;
+                    unit.remainingMovement = unit.movement;
+                    this.unitManager.unitRenderer.updateUnitVisualState(unit);
+                    break;
+                }
+                
+                // Get fresh target reference from unitManager to ensure it still exists
+                const targetUnit = this.unitManager.getUnit(action.target.id);
+                if (!targetUnit) {
+                    debugLog(`AI attack cancelled: target ${action.target.name || action.target.id} no longer exists`);
+                    unit.hasActed = true;
+                    unit.remainingMovement = unit.movement;
+                    this.unitManager.unitRenderer.updateUnitVisualState(unit);
+                    break;
+                }
+                
+                // Validate weapon range (must obey weapon range logic including bow restrictions)
+                const weaponRange = unit.getAttackRange();
+                const isBow = unit.inventory.length > 0 && unit.inventory[0].type === 'bow';
+                const distance = Math.abs(unit.tileX - targetUnit.tileX) + 
+                               Math.abs(unit.tileY - targetUnit.tileY);
+                
+                // Check if in valid range (respecting bow range logic - bows skip adjacent tiles)
+                const isValidRange = distance > 0 && 
+                                   distance <= weaponRange && 
+                                   (!isBow || distance > 1);
+                
+                if (!isValidRange) {
+                    debugLog(`AI attack cancelled: ${unit.name} is out of range (distance: ${distance}, range: ${weaponRange}, isBow: ${isBow})`);
+                    unit.hasActed = true;
+                    unit.remainingMovement = unit.movement;
+                    this.unitManager.unitRenderer.updateUnitVisualState(unit);
+                    break;
+                }
+                
                 // Execute attack with animation
-                debugLog(`${unit.name} attacking ${action.target.name}`);
+                debugLog(`${unit.name} attacking ${targetUnit.name} (distance: ${distance}, range: ${weaponRange}, isBow: ${isBow})`);
                 
                 // Calculate combat
-                const prediction = this.combatSystem.calculateCombat(unit, action.target);
+                const prediction = this.combatSystem.calculateCombat(unit, targetUnit);
                 
                 // Use actionMenu's animation system for AI attacks
                 if (this.scene.clickHandler && this.scene.clickHandler.actionMenu) {
-                    this.scene.clickHandler.actionMenu.animateAttack(unit, action.target, prediction, true);
+                    this.scene.clickHandler.actionMenu.animateAttack(unit, targetUnit, prediction, true);
                 } else {
                     // Fallback if actionMenu not available
                     debugLog('ActionMenu not available, executing attack without animation');
-                    this.executeAIAttackDirect(unit, action.target, prediction);
+                    this.executeAIAttackDirect(unit, targetUnit, prediction);
                 }
                 break;
                 

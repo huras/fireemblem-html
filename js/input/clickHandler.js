@@ -110,12 +110,21 @@ export class ClickHandler {
                 debugLog('Allied units are AI controlled, cannot select');
                 return;
             } else if (unit.type === CONFIG.UNIT_TYPES.ENEMY) {
-                // Click on enemy unit -> show purple attack areas
-                debugLog(`Clicked enemy unit: ${unit.name}, showing attack areas`);
+                // Click on enemy unit -> toggle purple attack areas (persistent)
+                const rangeViz = this.scene.hoverHandler.rangeVisualization;
+                
+                if (rangeViz.hasPersistentEnemyAttack(unit.id)) {
+                    // Same enemy clicked again -> clear persistent attack range for this enemy
+                    debugLog(`Same enemy unit clicked again: ${unit.name}, clearing attack areas`);
+                    rangeViz.clearPersistentEnemyAttack(unit.id);
+                } else {
+                    // Different or no enemy -> show persistent attack range for this enemy
+                    debugLog(`Clicked enemy unit: ${unit.name}, showing persistent attack areas`);
                 const walkRange = this.rangeCalculator.calculateWalkRange(unit, unit.tileX, unit.tileY);
                 const attackRange = this.rangeCalculator.calculateAttackRange(unit, walkRange);
-                // Show purple attack areas
-                this.scene.hoverHandler.rangeVisualization.showAttackRange(attackRange, CONFIG.UNIT_TYPES.ENEMY);
+                    // Show purple attack areas (persistent) for this enemy
+                    rangeViz.showAttackRange(attackRange, CONFIG.UNIT_TYPES.ENEMY, true, unit.id);
+                }
             }
             // Click on allied unit -> nothing
         }

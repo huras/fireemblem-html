@@ -51,6 +51,9 @@ export const CONFIG = {
     
     // Debug
     DEBUG: true,
+    
+    // Grid visibility
+    SHOW_GRID: true,
 };
 
 // Helper function for console logging

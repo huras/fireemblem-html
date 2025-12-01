@@ -47,6 +47,19 @@
             flex: 1;
             display: flex;
             justify-content: flex-end;
+            align-items: center;
+            gap: 15px;
+        }
+        
+        #grid-toggle-container {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 14px;
+        }
+        
+        #grid-toggle {
+            cursor: pointer;
         }
         
         #skip-all-button {
@@ -186,6 +199,10 @@
         </div>
         <div id="turn-indicator-center">Player Turn</div>
         <div id="turn-indicator-right">
+            <div id="grid-toggle-container">
+                <input type="checkbox" id="grid-toggle" checked>
+                <label for="grid-toggle">Show Grid</label>
+            </div>
             <button id="skip-all-button">Skip All</button>
         </div>
     </div>

@@ -94,6 +94,9 @@ export class RangeCalculator {
         const attackRange = new Set();
         const weaponRange = unit.getAttackRange();
         
+        // Check if weapon is a bow (bows skip adjacent tiles)
+        const isBow = unit.inventory.length > 0 && unit.inventory[0].type === 'bow';
+        
         // For each tile in walk range, check attack range from that position
         // Show ALL tiles within weapon range, not just where enemies are
         for (const tile of walkRange) {
@@ -104,6 +107,12 @@ export class RangeCalculator {
                     const distance = Math.abs(dx) + Math.abs(dy);
                     if (distance > weaponRange || distance === 0) {
                         continue; // Skip if out of range or same tile
+                    }
+                    
+                    // For bows, skip the 8 immediately adjacent tiles (4 cardinal + 4 diagonal)
+                    // Distance 1 includes both cardinal (dx=0 or dy=0) and diagonal (both dx and dy != 0)
+                    if (isBow && distance === 1) {
+                        continue; // Skip adjacent tiles for bows
                     }
                     
                     const attackX = tile.x + dx;
@@ -130,6 +139,11 @@ export class RangeCalculator {
                     continue; // Skip if out of range or same tile
                 }
                 
+                // For bows, skip the 8 immediately adjacent tiles (4 cardinal + 4 diagonal)
+                if (isBow && distance === 1) {
+                    continue; // Skip adjacent tiles for bows
+                }
+                
                 const attackX = unit.tileX + dx;
                 const attackY = unit.tileY + dy;
                 
@@ -150,7 +164,7 @@ export class RangeCalculator {
             return { x, y };
         });
         
-        debugLog(`Attack range calculated: ${result.length} tiles`);
+        debugLog(`Attack range calculated: ${result.length} tiles (bow: ${isBow})`);
         return result;
     }
     

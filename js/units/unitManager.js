@@ -134,6 +134,14 @@ export class UnitManager {
         debugLog(`Removing unit: ${unitId}`);
         const unit = this.units.get(unitId);
         if (unit) {
+            // Clear persistent enemy attack range if this unit's range is shown
+            if (this.scene.hoverHandler && 
+                this.scene.hoverHandler.rangeVisualization &&
+                this.scene.hoverHandler.rangeVisualization.hasPersistentEnemyAttack(unitId)) {
+                debugLog(`Clearing persistent attack range for removed unit: ${unitId}`);
+                this.scene.hoverHandler.rangeVisualization.clearPersistentEnemyAttack(unitId);
+            }
+            
             this.unitRenderer.removeUnit(unitId);
             this.units.delete(unitId);
         }

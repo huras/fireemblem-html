@@ -56,6 +56,21 @@ export class UnitRenderer {
         });
         text.setOrigin(0.5, 0.5);
         
+        // Ensure emoji unit size is capped at 32x32 pixels
+        // Text width/height are available immediately after creation
+        const maxSize = 32;
+        const currentWidth = text.width;
+        const currentHeight = text.height;
+        
+        if (currentWidth > maxSize || currentHeight > maxSize) {
+            // Calculate scale to fit within 32x32
+            const scaleX = maxSize / currentWidth;
+            const scaleY = maxSize / currentHeight;
+            const scale = Math.min(scaleX, scaleY); // Use the smaller scale to ensure it fits
+            text.setScale(scale);
+            debugLog(`Unit ${unit.name} emoji scaled to fit 32x32: original ${currentWidth.toFixed(1)}x${currentHeight.toFixed(1)}, scaled to ${(currentWidth * scale).toFixed(1)}x${(currentHeight * scale).toFixed(1)}`);
+        }
+        
         // Apply team color tint
         const teamColor = CONFIG.TEAM_COLORS[unit.type.toUpperCase()] || CONFIG.TEAM_COLORS.NEUTRAL;
         text.setTint(teamColor);
@@ -154,6 +169,12 @@ export class UnitRenderer {
         const barHeight = 4;
         const barOffsetY = -20;
         
+        // Safety check: ensure HP bar graphics still exist
+        if (!hpBar.background || !hpBar.foreground) {
+            debugLog(`HP bar graphics destroyed for unit: ${unit.id}`);
+            return;
+        }
+        
         // Update background position
         hpBar.background.setPosition(pixelX, pixelY + barOffsetY);
         
@@ -171,6 +192,11 @@ export class UnitRenderer {
     removeHPBar(unitId) {
         const hpBar = this.hpBars.get(unitId);
         if (hpBar) {
+            // Kill any running tweens on the HP bar to prevent errors
+            if (this.scene && this.scene.tweens) {
+                this.scene.tweens.killTweensOf(hpBar.background);
+                this.scene.tweens.killTweensOf(hpBar.foreground);
+            }
             hpBar.background.destroy();
             hpBar.foreground.destroy();
             this.hpBars.delete(unitId);
