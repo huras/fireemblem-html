@@ -1,5 +1,6 @@
 import { CONFIG, debugLog } from '../config.js';
 import { AIBehavior, AI_BEHAVIORS } from './aiBehavior.js';
+import { CombatSystem } from '../combat/combatSystem.js';
 
 export class AIManager {
     constructor(scene, unitManager, rangeCalculator, movementSystem, mapSystem) {
@@ -9,6 +10,7 @@ export class AIManager {
         this.movementSystem = movementSystem;
         this.mapSystem = mapSystem;
         this.aiBehaviors = new Map(); // unit.id -> AIBehavior
+        this.combatSystem = new CombatSystem();
         
         this.initializeAI();
         debugLog('AIManager initialized');
@@ -22,6 +24,17 @@ export class AIManager {
             const behavior = new AIBehavior(unit, AI_BEHAVIORS.AGGRESSIVE);
             this.aiBehaviors.set(unit.id, behavior);
             debugLog(`Initialized AI for ${unit.name} with ${AI_BEHAVIORS.AGGRESSIVE} behavior`);
+        }
+        
+        // Initialize AI behaviors for all allied units
+        const alliedUnits = this.unitManager.getAlliedUnits();
+        for (const unit of alliedUnits) {
+            // Check if unit has healing staff - use healing behavior
+            const hasHealStaff = unit.inventory.some(item => item.type === 'staff' && item.heal);
+            const behaviorType = hasHealStaff ? 'healing' : AI_BEHAVIORS.DEFENSIVE;
+            const behavior = new AIBehavior(unit, behaviorType);
+            this.aiBehaviors.set(unit.id, behavior);
+            debugLog(`Initialized AI for ally ${unit.name} with ${behaviorType} behavior`);
         }
     }
     
@@ -46,7 +59,7 @@ export class AIManager {
     }
     
     processAITurn() {
-        debugLog('Processing AI turn...');
+        debugLog('Processing AI turn (enemies)...');
         
         const enemyUnits = this.unitManager.getEnemyUnits();
         const unitsToAct = enemyUnits.filter(unit => !unit.hasActed && !this.movementSystem.movingUnits.has(unit.id));
@@ -97,6 +110,58 @@ export class AIManager {
         return true;
     }
     
+    processAllyAITurn() {
+        debugLog('Processing AI turn (allies)...');
+        
+        const alliedUnits = this.unitManager.getAlliedUnits();
+        const unitsToAct = alliedUnits.filter(unit => !unit.hasActed && !this.movementSystem.movingUnits.has(unit.id));
+        
+        if (unitsToAct.length === 0) {
+            debugLog('No ally units to act (all have acted or are currently moving)');
+            return false;
+        }
+        
+        // Process first unit that isn't already moving
+        const unit = unitsToAct[0];
+        
+        // Double-check unit hasn't acted and isn't moving
+        if (unit.hasActed) {
+            debugLog(`Ally unit ${unit.name} has already acted, skipping`);
+            return false;
+        }
+        
+        if (this.movementSystem.movingUnits.has(unit.id)) {
+            debugLog(`Ally unit ${unit.name} is already moving, skipping`);
+            return false;
+        }
+        
+        const aiBehavior = this.aiBehaviors.get(unit.id);
+        
+        if (!aiBehavior) {
+            debugLog(`No AI behavior for ally ${unit.name}, skipping`);
+            return false;
+        }
+        
+        // Reset remaining movement at start of turn
+        unit.remainingMovement = unit.movement;
+        debugLog(`Ally AI unit ${unit.name} starting turn with ${unit.remainingMovement} movement`);
+        
+        // Decide action
+        const action = aiBehavior.decideAction(
+            this.unitManager,
+            this.rangeCalculator,
+            this.movementSystem,
+            this.mapSystem
+        );
+        
+        debugLog(`Ally AI ${unit.name} decided action: ${action.type}`);
+        
+        // Execute action
+        this.executeAIAction(unit, action);
+        
+        return true;
+    }
+    
     executeAIAction(unit, action) {
         debugLog(`Executing AI action for ${unit.name}: ${action.type}`);
         
@@ -120,14 +185,64 @@ export class AIManager {
                     break;
                 }
                 
-                // After movement, mark as acted
+                // After movement, check if we should attack or heal
                 const moveData = this.movementSystem.movingUnits.get(unit.id);
                 if (moveData) {
                     moveData.onComplete = () => {
-                        debugLog(`AI movement complete for ${unit.name}, marking as acted`);
-                        unit.hasActed = true;
-                        unit.remainingMovement = unit.movement;
-                        this.unitManager.unitRenderer.updateUnitVisualState(unit);
+                        debugLog(`AI movement complete for ${unit.name}`);
+                        
+                        // Check if we should attack after moving
+                        if (action.attackAfterMove && action.attackTarget) {
+                            debugLog(`${unit.name} will attack ${action.attackTarget.name} after movement`);
+                            // Check if still in range
+                            const weaponRange = unit.getAttackRange();
+                            const distance = Math.abs(unit.tileX - action.attackTarget.tileX) + 
+                                           Math.abs(unit.tileY - action.attackTarget.tileY);
+                            
+                            if (distance <= weaponRange && distance > 0) {
+                                // Execute attack
+                                this.executeAIAction(unit, {
+                                    type: 'attack',
+                                    target: action.attackTarget,
+                                    targetX: action.attackTarget.tileX,
+                                    targetY: action.attackTarget.tileY
+                                });
+                            } else {
+                                // Out of range, just mark as acted
+                                unit.hasActed = true;
+                                unit.remainingMovement = unit.movement;
+                                this.unitManager.unitRenderer.updateUnitVisualState(unit);
+                            }
+                        } else if (action.healAfterMove && action.healTarget) {
+                            debugLog(`${unit.name} will heal ${action.healTarget.name} after movement`);
+                            // Check if still in heal range
+                            const healStaff = unit.inventory.find(item => item.type === 'staff' && item.heal);
+                            if (healStaff) {
+                                const healRange = healStaff.range || 1;
+                                const distance = Math.abs(unit.tileX - action.healTarget.tileX) + 
+                                               Math.abs(unit.tileY - action.healTarget.tileY);
+                                
+                                if (distance <= healRange && distance > 0) {
+                                    // Execute heal
+                                    this.executeAIAction(unit, {
+                                        type: 'heal',
+                                        target: action.healTarget,
+                                        targetX: action.healTarget.tileX,
+                                        targetY: action.healTarget.tileY
+                                    });
+                                } else {
+                                    // Out of range, just mark as acted
+                                    unit.hasActed = true;
+                                    unit.remainingMovement = unit.movement;
+                                    this.unitManager.unitRenderer.updateUnitVisualState(unit);
+                                }
+                            }
+                        } else {
+                            // Just mark as acted
+                            unit.hasActed = true;
+                            unit.remainingMovement = unit.movement;
+                            this.unitManager.unitRenderer.updateUnitVisualState(unit);
+                        }
                     };
                 } else {
                     debugLog(`Warning: No moveData found for ${unit.name} after moveUnitTo call`);
@@ -135,14 +250,94 @@ export class AIManager {
                 break;
                 
             case 'attack':
-                // For now, just mark as acted
-                // In a full implementation, this would trigger combat
-                unit.hasActed = true;
-                unit.remainingMovement = unit.movement;
-                this.unitManager.unitRenderer.updateUnitVisualState(unit);
-                debugLog(`${unit.name} would attack ${action.target.name}`);
+                // Execute attack with animation
+                debugLog(`${unit.name} attacking ${action.target.name}`);
+                
+                // Calculate combat
+                const prediction = this.combatSystem.calculateCombat(unit, action.target);
+                
+                // Use actionMenu's animation system for AI attacks
+                if (this.scene.clickHandler && this.scene.clickHandler.actionMenu) {
+                    this.scene.clickHandler.actionMenu.animateAttack(unit, action.target, prediction, true);
+                } else {
+                    // Fallback if actionMenu not available
+                    debugLog('ActionMenu not available, executing attack without animation');
+                    this.executeAIAttackDirect(unit, action.target, prediction);
+                }
+                break;
+                
+            case 'heal':
+                // Execute heal with animation
+                debugLog(`${unit.name} healing ${action.target.name}`);
+                
+                // Use actionMenu's healing system
+                if (this.scene.clickHandler && this.scene.clickHandler.actionMenu) {
+                    this.scene.clickHandler.actionMenu.executeHeal(unit, action.target, true);
+                } else {
+                    // Fallback direct heal
+                    this.executeAIHealDirect(unit, action.target);
+                }
                 break;
         }
+    }
+    
+    executeAIAttackDirect(attacker, defender, prediction) {
+        // Fallback direct attack execution (no animation)
+        debugLog(`Direct AI attack: ${attacker.name} -> ${defender.name}`);
+        
+        // Apply attacker damage
+        if (prediction.attackerHits) {
+            defender.hp = Math.max(0, defender.hp - prediction.damage);
+            this.unitManager.unitRenderer.updateHPBar(defender);
+            
+            if (defender.hp <= 0) {
+                debugLog(`${defender.name} defeated!`);
+                this.unitManager.removeUnit(defender.id);
+            }
+        }
+        
+        // Counter attack
+        if (defender.hp > 0 && prediction.counterAttack && prediction.defenderHits) {
+            attacker.hp = Math.max(0, attacker.hp - prediction.counterDamage);
+            this.unitManager.unitRenderer.updateHPBar(attacker);
+            
+            if (attacker.hp <= 0) {
+                debugLog(`${attacker.name} defeated!`);
+                this.unitManager.removeUnit(attacker.id);
+            }
+        }
+        
+        attacker.hasActed = true;
+        attacker.remainingMovement = attacker.movement;
+        this.unitManager.unitRenderer.updateUnitVisualState(attacker);
+    }
+    
+    executeAIHealDirect(healer, target) {
+        // Fallback direct heal execution (no animation)
+        debugLog(`Direct AI heal: ${healer.name} -> ${target.name}`);
+        
+        const healStaff = healer.inventory.find(item => item.type === 'staff' && item.heal);
+        if (!healStaff) {
+            debugLog('No heal staff found');
+            healer.hasActed = true;
+            healer.remainingMovement = healer.movement;
+            this.unitManager.unitRenderer.updateUnitVisualState(healer);
+            return;
+        }
+        
+        const healAmount = healStaff.heal || 10;
+        const oldHp = target.hp;
+        target.hp = Math.min(target.maxHp, target.hp + healAmount);
+        const actualHeal = target.hp - oldHp;
+        
+        debugLog(`${target.name} healed for ${actualHeal} HP (${target.hp}/${target.maxHp})`);
+        
+        // Update HP bar
+        this.unitManager.unitRenderer.updateHPBar(target);
+        
+        healer.hasActed = true;
+        healer.remainingMovement = healer.movement;
+        this.unitManager.unitRenderer.updateUnitVisualState(healer);
     }
 }
 

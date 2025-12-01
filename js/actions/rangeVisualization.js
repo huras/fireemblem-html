@@ -80,6 +80,11 @@ export class RangeVisualization {
         debugLog(`Range overlay drawn: ${tiles.length} tiles`);
     }
     
+    showPairUpTiles(tiles) {
+        debugLog(`Showing ${tiles.length} valid pair up tiles`);
+        this.drawRangeOverlay(tiles, 0x00ffff, 0.5); // Cyan color for pair up tiles
+    }
+    
     clear() {
         debugLog(`Clearing ${this.overlays.length} range overlays`);
         for (const overlay of this.overlays) {

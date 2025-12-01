@@ -106,10 +106,19 @@ export class MovementSystem {
                     continue;
                 }
                 
-                // Check if occupied (except target)
-                if (this.unitManager.isUnitAt(neighborX, neighborY) &&
-                    !(neighborX === targetX && neighborY === targetY)) {
-                    continue;
+                // Check if occupied - units can never occupy same space (unless paired up)
+                const blockingUnit = this.unitManager.getUnitAt(neighborX, neighborY);
+                if (blockingUnit) {
+                    // Check if units are paired up
+                    const isPaired = (unit && blockingUnit) && 
+                                   ((unit.pairedWith === blockingUnit.id) || 
+                                    (blockingUnit.pairedWith === unit.id));
+                    
+                    // Can only move to target if it's the final destination and not occupied
+                    // OR if units are paired up
+                    if (!(neighborX === targetX && neighborY === targetY) && !isPaired) {
+                        continue; // Blocked by another unit
+                    }
                 }
                 
                 const g = current.g + 1; // Movement cost
@@ -243,8 +252,63 @@ export class MovementSystem {
             // Ensure sprite is at final position (in case animation didn't complete exactly)
             const sprite = this.scene.unitManager.unitRenderer.getUnitSprite(unit.id);
             if (sprite) {
-                sprite.setPosition(finalPixelX, finalPixelY);
-                debugLog(`Sprite positioned at final: (${finalPixelX}, ${finalPixelY}) for tile (${finalTile.x}, ${finalTile.y})`);
+                // Check if paired and apply offset
+                const pairedUnit = unit.pairedWith ? this.unitManager.getUnit(unit.pairedWith) : null;
+                const isPairedWith = unit.pairedUnit ? this.unitManager.getUnit(unit.pairedUnit) : null;
+                
+                let offsetX = 0;
+                let offsetY = 0;
+                if (pairedUnit) {
+                    // Front unit - bottom-right
+                    offsetX = 8;
+                    offsetY = 8;
+                } else if (isPairedWith) {
+                    // Back unit - top-left
+                    offsetX = -8;
+                    offsetY = -8;
+                }
+                
+                sprite.setPosition(finalPixelX + offsetX, finalPixelY + offsetY);
+                debugLog(`Sprite positioned at final: (${finalPixelX + offsetX}, ${finalPixelY + offsetY}) for tile (${finalTile.x}, ${finalTile.y})`);
+            }
+            
+            // Ensure HP bar is at final position (only for front unit if paired)
+            const hpBar = this.scene.unitManager.unitRenderer.hpBars.get(unit.id);
+            if (hpBar) {
+                // Check if unit is paired and adjust position
+                let barX = finalPixelX;
+                let barY = finalPixelY;
+                
+                const pairedUnit = unit.pairedWith ? this.unitManager.getUnit(unit.pairedWith) : null;
+                if (pairedUnit) {
+                    // Front unit - offset for HP bar
+                    barX = finalPixelX + 8;
+                    barY = finalPixelY + 8;
+                }
+                
+                const barOffsetY = -20;
+                hpBar.background.setPosition(barX, barY + barOffsetY);
+                hpBar.foreground.setPosition(barX - 12, barY + barOffsetY);
+            }
+            
+            // If unit is paired, update paired unit's position too
+            if (unit.pairedWith) {
+                const pairedUnit = this.unitManager.getUnit(unit.pairedWith);
+                if (pairedUnit) {
+                    pairedUnit.tileX = finalTile.x;
+                    pairedUnit.tileY = finalTile.y;
+                    // Re-render to update visual position
+                    this.scene.unitManager.unitRenderer.renderUnit(pairedUnit);
+                }
+            }
+            if (unit.pairedUnit) {
+                const frontUnit = this.unitManager.getUnit(unit.pairedUnit);
+                if (frontUnit) {
+                    frontUnit.tileX = finalTile.x;
+                    frontUnit.tileY = finalTile.y;
+                    // Re-render to update visual position
+                    this.scene.unitManager.unitRenderer.renderUnit(frontUnit);
+                }
             }
             
             // Update unit tile position
@@ -291,30 +355,143 @@ export class MovementSystem {
         const nextPixelX = nextTile.x * CONFIG.TILE_DISPLAY_SIZE + CONFIG.TILE_DISPLAY_SIZE / 2;
         const nextPixelY = nextTile.y * CONFIG.TILE_DISPLAY_SIZE + CONFIG.TILE_DISPLAY_SIZE / 2;
         
+        // Get HP bar
+        const hpBar = this.scene.unitManager.unitRenderer.hpBars.get(unit.id);
+        
         const sprite = this.scene.unitManager.unitRenderer.getUnitSprite(unit.id);
         if (sprite) {
-            // Kill any existing tweens for this sprite to prevent conflicts
+            // Kill any existing tweens for this sprite and HP bar to prevent conflicts
             this.scene.tweens.killTweensOf(sprite);
+            if (hpBar) {
+                this.scene.tweens.killTweensOf(hpBar.background);
+                this.scene.tweens.killTweensOf(hpBar.foreground);
+            }
             
             // Ensure sprite starts at current tile position before animating
             sprite.setPosition(currentPixelX, currentPixelY);
+            
+            // Check if unit is paired and adjust positions
+            const pairedUnit = unit.pairedWith ? this.unitManager.getUnit(unit.pairedWith) : null;
+            const isPairedWith = unit.pairedUnit ? this.unitManager.getUnit(unit.pairedUnit) : null;
+            
+            // Calculate offset positions for paired units
+            let currentOffsetX = 0;
+            let currentOffsetY = 0;
+            let nextOffsetX = 0;
+            let nextOffsetY = 0;
+            
+            if (pairedUnit) {
+                // Front unit - bottom-right offset
+                currentOffsetX = 8;
+                currentOffsetY = 8;
+                nextOffsetX = 8;
+                nextOffsetY = 8;
+            } else if (isPairedWith) {
+                // Back unit - top-left offset
+                currentOffsetX = -8;
+                currentOffsetY = -8;
+                nextOffsetX = -8;
+                nextOffsetY = -8;
+            }
+            
+            // Set sprite to current position with offset
+            sprite.setPosition(currentPixelX + currentOffsetX, currentPixelY + currentOffsetY);
+            
+            // Set HP bar to current position (only for front unit)
+            if (hpBar && !isPairedWith) {
+                const barOffsetY = -20;
+                hpBar.background.setPosition(currentPixelX + currentOffsetX, currentPixelY + currentOffsetY + barOffsetY);
+                hpBar.foreground.setPosition(currentPixelX + currentOffsetX - 12, currentPixelY + currentOffsetY + barOffsetY);
+            }
+            
+            // Get paired unit sprite if exists
+            let pairedSprite = null;
+            if (pairedUnit) {
+                pairedSprite = this.scene.unitManager.unitRenderer.getUnitSprite(pairedUnit.id);
+                if (pairedSprite) {
+                    this.scene.tweens.killTweensOf(pairedSprite);
+                    // Back unit - top-left offset
+                    pairedSprite.setPosition(currentPixelX - 8, currentPixelY - 8);
+                }
+            }
+            if (isPairedWith) {
+                pairedSprite = this.scene.unitManager.unitRenderer.getUnitSprite(isPairedWith.id);
+                if (pairedSprite) {
+                    this.scene.tweens.killTweensOf(pairedSprite);
+                    // Front unit - bottom-right offset
+                    pairedSprite.setPosition(currentPixelX + 8, currentPixelY + 8);
+                }
+            }
+            
             debugLog(`Animating ${unit.name} from tile (${currentTile.x}, ${currentTile.y}) to (${nextTile.x}, ${nextTile.y})`);
             
-            // Animate to next position
-            this.scene.tweens.add({
+            // Animate sprite to next position
+            const spriteTween = this.scene.tweens.add({
                 targets: sprite,
-                x: nextPixelX,
-                y: nextPixelY,
+                x: nextPixelX + nextOffsetX,
+                y: nextPixelY + nextOffsetY,
                 duration: 200, // 200ms per tile
                 ease: 'Linear',
-                onComplete: () => {
-                    // Update unit tile position after each step
-                    unit.tileX = nextTile.x;
-                    unit.tileY = nextTile.y;
-                    // Update move data and continue
-                    moveData.currentIndex++;
-                    this.animateStep(unitId);
-                },
+            });
+            
+            // Animate paired unit sprite if exists
+            if (pairedSprite) {
+                const pairedOffsetX = pairedUnit ? -8 : 8;
+                const pairedOffsetY = pairedUnit ? -8 : 8;
+                this.scene.tweens.add({
+                    targets: pairedSprite,
+                    x: nextPixelX + pairedOffsetX,
+                    y: nextPixelY + pairedOffsetY,
+                    duration: 200,
+                    ease: 'Linear',
+                });
+            }
+            
+            // Animate HP bar to follow sprite (only for front unit)
+            if (hpBar && !isPairedWith) {
+                const barOffsetY = -20;
+                this.scene.tweens.add({
+                    targets: hpBar.background,
+                    x: nextPixelX + nextOffsetX,
+                    y: nextPixelY + nextOffsetY + barOffsetY,
+                    duration: 200,
+                    ease: 'Linear',
+                });
+                
+                this.scene.tweens.add({
+                    targets: hpBar.foreground,
+                    x: nextPixelX + nextOffsetX - 12,
+                    y: nextPixelY + nextOffsetY + barOffsetY,
+                    duration: 200,
+                    ease: 'Linear',
+                });
+            }
+            
+            // When sprite animation completes, continue to next step
+            spriteTween.on('complete', () => {
+                // Update unit tile position after each step
+                unit.tileX = nextTile.x;
+                unit.tileY = nextTile.y;
+                
+                // If unit is paired, move the paired unit to the same tile
+                if (unit.pairedWith) {
+                    const pairedUnit = this.unitManager.getUnit(unit.pairedWith);
+                    if (pairedUnit) {
+                        pairedUnit.tileX = nextTile.x;
+                        pairedUnit.tileY = nextTile.y;
+                    }
+                }
+                if (unit.pairedUnit) {
+                    const frontUnit = this.unitManager.getUnit(unit.pairedUnit);
+                    if (frontUnit) {
+                        frontUnit.tileX = nextTile.x;
+                        frontUnit.tileY = nextTile.y;
+                    }
+                }
+                
+                // Update move data and continue
+                moveData.currentIndex++;
+                this.animateStep(unitId);
             });
         } else {
             // No sprite, just update position immediately

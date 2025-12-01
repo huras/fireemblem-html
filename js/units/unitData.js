@@ -42,10 +42,10 @@ export class Unit {
     }
     
     getAttackRange() {
-        // Default to 1, but can be extended by weapon range
+        // Get weapon range from equipped weapon
         if (this.inventory.length > 0) {
-            // Weapon range would be stored in weapon data
-            return 1; // Melee weapons
+            const weapon = this.inventory[0];
+            return weapon.range || 1; // Use weapon range, default to 1
         }
         return 1;
     }
@@ -129,26 +129,50 @@ export function createSampleUnits() {
             ],
         }),
         
-        // Sample allied unit
+        // Archer - Bow user, enemy unit (red team)
         new Unit({
-            id: 'ally1',
-            name: 'Ally',
-            emoji: '🛡️',
-            type: CONFIG.UNIT_TYPES.ALLIED,
-            tileX: 7,
-            tileY: 6,
+            id: 'archer1',
+            name: 'Archer',
+            emoji: '🏹',
+            type: CONFIG.UNIT_TYPES.ENEMY,
+            tileX: 12,
+            tileY: 10,
             level: 1,
-            hp: 19,
-            maxHp: 19,
+            hp: 18,
+            maxHp: 18,
             strength: 5,
             skill: 6,
-            speed: 7,
+            speed: 5,
             luck: 4,
-            defense: 4,
+            defense: 3,
             resistance: 2,
             movement: 5,
             inventory: [
-                { id: 'iron-spear', name: 'Iron Spear', type: 'lance', might: 6, hit: 85, range: 1 },
+                { id: 'iron-bow', name: 'Iron Bow', type: 'bow', might: 6, hit: 85, range: 2 },
+            ],
+        }),
+        
+        // Healer - Staff user, allied unit (helps blue team)
+        new Unit({
+            id: 'healer1',
+            name: 'Healer',
+            emoji: '💚',
+            type: CONFIG.UNIT_TYPES.ALLIED,
+            tileX: 8,
+            tileY: 5,
+            level: 1,
+            hp: 16,
+            maxHp: 16,
+            strength: 2,
+            magic: 8,
+            skill: 6,
+            speed: 6,
+            luck: 7,
+            defense: 2,
+            resistance: 8,
+            movement: 5,
+            inventory: [
+                { id: 'heal-staff', name: 'Heal Staff', type: 'staff', might: 0, hit: 100, range: 1, heal: 10 },
             ],
         }),
     ];

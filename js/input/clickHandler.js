@@ -58,32 +58,57 @@ export class ClickHandler {
             this.handleClickWaitingCommand(tileX, tileY, unit);
         } else if (this.gameState.isPlayerActionDefinition()) {
             this.handleClickActionDefinition(tileX, tileY, unit);
+        } else if (this.gameState.getState() === CONFIG.STATES.PAIR_UP_SELECTING_TILE) {
+            this.handleClickPairUpTileSelection(tileX, tileY, unit);
         }
     }
     
     handleClickWaitingCommand(tileX, tileY, unit) {
         debugLog('Handling click in PLAYER_TURN_WAITING_COMMAND state');
+        debugLog(`Current turn: ${this.scene.turnIndicator ? this.scene.turnIndicator.getCurrentTurn() : 'unknown'}`);
         
         if (unit) {
             if (unit.type === CONFIG.UNIT_TYPES.OWNED) {
+                // Only allow selection during player turn
+                if (this.scene.turnIndicator.getCurrentTurn() !== 'player') {
+                    debugLog('Not player turn, cannot select owned unit');
+                    return;
+                }
+                
+                // Check if unit is paired - if so, get the front unit
+                let selectedUnit = unit;
+                if (unit.pairedUnit) {
+                    // This is the back unit, get the front unit
+                    selectedUnit = this.unitManager.getUnit(unit.pairedUnit);
+                    if (!selectedUnit) {
+                        selectedUnit = unit; // Fallback
+                    }
+                    debugLog(`Back unit clicked, using front unit: ${selectedUnit.name}`);
+                }
+                
                 // Check if unit has already acted this turn
-                if (unit.hasActed) {
-                    debugLog(`Unit ${unit.name} has already acted this turn, cannot select`);
+                debugLog(`Checking unit ${selectedUnit.name}: hasActed=${selectedUnit.hasActed}, type=${selectedUnit.type}`);
+                if (selectedUnit.hasActed) {
+                    debugLog(`Unit ${selectedUnit.name} has already acted this turn, cannot select`);
                     return;
                 }
                 
                 // Click on owned unit -> show action menu immediately
-                debugLog(`Selected owned unit: ${unit.name}`);
+                debugLog(`Selected owned unit: ${selectedUnit.name}`);
                 // Reset remaining movement when unit is selected (if not already set)
-                if (unit.remainingMovement === undefined) {
-                    unit.remainingMovement = unit.movement;
+                if (selectedUnit.remainingMovement === undefined) {
+                    selectedUnit.remainingMovement = selectedUnit.movement;
                 }
-                this.gameState.setSelectedUnit(unit);
+                this.gameState.setSelectedUnit(selectedUnit);
                 this.gameState.setState(CONFIG.STATES.PLAYER_ACTION_DEFINITION);
                 // Recalculate and show ranges for selected unit
                 this.scene.updateSelectedUnitRanges();
                 // Show action menu with available actions
-                this.actionMenu.showInitialMenu(unit, tileX, tileY);
+                this.actionMenu.showInitialMenu(selectedUnit, tileX, tileY);
+            } else if (unit.type === CONFIG.UNIT_TYPES.ALLIED) {
+                // Allies are AI controlled - no player interaction
+                debugLog('Allied units are AI controlled, cannot select');
+                return;
             } else if (unit.type === CONFIG.UNIT_TYPES.ENEMY) {
                 // Click on enemy unit -> show purple attack areas
                 debugLog(`Clicked enemy unit: ${unit.name}, showing attack areas`);
@@ -167,6 +192,38 @@ export class ClickHandler {
                 this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
                 this.gameState.setSelectedUnit(null);
             }
+        }
+    }
+    
+    handleClickPairUpTileSelection(tileX, tileY, unit) {
+        debugLog(`Handling click in PAIR_UP_SELECTING_TILE state at (${tileX}, ${tileY})`);
+        
+        const pairUpData = this.gameState.pairUpData;
+        if (!pairUpData) {
+            debugLog('No pair up data, canceling');
+            this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+            this.gameState.setSelectedUnit(null);
+            this.scene.hoverHandler.rangeVisualization.clear();
+            return;
+        }
+        
+        const { unit1, unit2 } = pairUpData;
+        
+        // Check if clicked tile is valid for pair up
+        const validTiles = this.actionMenu.findValidPairUpTiles(unit1, unit2);
+        const isValidTile = validTiles.some(t => t.x === tileX && t.y === tileY);
+        
+        if (isValidTile) {
+            // Execute pair up at selected tile
+            debugLog(`Valid tile selected for pair up: (${tileX}, ${tileY})`);
+            this.actionMenu.executePairUp(unit1, unit2, tileX, tileY);
+        } else {
+            debugLog(`Invalid tile for pair up: (${tileX}, ${tileY})`);
+            // Cancel pair up
+            this.gameState.pairUpData = null;
+            this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+            this.gameState.setSelectedUnit(null);
+            this.scene.hoverHandler.rangeVisualization.clear();
         }
     }
 }

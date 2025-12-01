@@ -25,6 +25,36 @@ export class UnitManager {
     
     addUnit(unit) {
         debugLog(`Adding unit: ${unit.name}`);
+        
+        // Check if position is already occupied (unless paired up)
+        const existingUnit = this.getUnitAt(unit.tileX, unit.tileY);
+        if (existingUnit && existingUnit.id !== unit.id) {
+            // Check if units are paired
+            const isPaired = (unit.pairedWith === existingUnit.id) || 
+                           (existingUnit.pairedWith === unit.id);
+            if (!isPaired) {
+                debugLog(`WARNING: Cannot place ${unit.name} at (${unit.tileX}, ${unit.tileY}) - already occupied by ${existingUnit.name}`);
+                // Find nearest empty tile
+                let found = false;
+                for (let radius = 1; radius <= 5 && !found; radius++) {
+                    for (let dx = -radius; dx <= radius && !found; dx++) {
+                        for (let dy = -radius; dy <= radius && !found; dy++) {
+                            if (Math.abs(dx) + Math.abs(dy) === radius) {
+                                const newX = unit.tileX + dx;
+                                const newY = unit.tileY + dy;
+                                if (!this.isUnitAt(newX, newY)) {
+                                    unit.tileX = newX;
+                                    unit.tileY = newY;
+                                    found = true;
+                                    debugLog(`Moved ${unit.name} to nearest empty tile: (${newX}, ${newY})`);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
         this.units.set(unit.id, unit);
         this.unitRenderer.renderUnit(unit);
     }
@@ -34,12 +64,39 @@ export class UnitManager {
     }
     
     getUnitAt(tileX, tileY) {
+        // Find all units at this tile
+        const unitsAtTile = [];
         for (const unit of this.units.values()) {
             if (unit.tileX === tileX && unit.tileY === tileY) {
-                return unit;
+                unitsAtTile.push(unit);
             }
         }
-        return null;
+        
+        if (unitsAtTile.length === 0) {
+            return null;
+        }
+        
+        // If multiple units (paired), return the front unit (the one with pairedWith set)
+        // Front unit is the one that initiated the pair up
+        for (const unit of unitsAtTile) {
+            if (unit.pairedWith) {
+                return unit; // This is the front unit
+            }
+        }
+        
+        // If no front unit found, return the first unit
+        return unitsAtTile[0];
+    }
+    
+    getAllUnitsAt(tileX, tileY) {
+        // Get all units at a tile (useful for paired units)
+        const unitsAtTile = [];
+        for (const unit of this.units.values()) {
+            if (unit.tileX === tileX && unit.tileY === tileY) {
+                unitsAtTile.push(unit);
+            }
+        }
+        return unitsAtTile;
     }
     
     getAllUnits() {

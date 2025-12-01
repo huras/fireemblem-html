@@ -129,6 +129,18 @@ export class GameScene extends Phaser.Scene {
             }
         };
         
+        // Ensure player units start in correct state
+        const ownedUnits = this.unitManager.getOwnedUnits();
+        for (const unit of ownedUnits) {
+            if (unit.hasActed === undefined) {
+                unit.hasActed = false;
+            }
+            if (unit.remainingMovement === undefined) {
+                unit.remainingMovement = unit.movement;
+            }
+            this.unitManager.unitRenderer.updateUnitVisualState(unit);
+        }
+        
         // Check for turn end
         this.checkTurnEnd();
         
@@ -140,8 +152,7 @@ export class GameScene extends Phaser.Scene {
             2000
         );
         
-        // Center camera on initial units
-        const ownedUnits = this.unitManager.getOwnedUnits();
+        // Center camera on initial units (reuse ownedUnits from above)
         if (ownedUnits.length > 0) {
             const firstUnit = ownedUnits[0];
             const centerX = firstUnit.tileX * CONFIG.TILE_DISPLAY_SIZE;
@@ -157,26 +168,99 @@ export class GameScene extends Phaser.Scene {
     }
     
     checkTurnEnd() {
-        // Check if all player units have acted
-        const ownedUnits = this.unitManager.getOwnedUnits();
-        const allActed = ownedUnits.every(unit => unit.hasActed);
+        const currentTurn = this.turnIndicator.getCurrentTurn();
         
-        if (allActed && ownedUnits.length > 0 && this.turnIndicator.getCurrentTurn() === 'player') {
-            debugLog('All player units have acted, switching to enemy turn');
-            this.endPlayerTurn();
+        // Check if all player units have acted
+        if (currentTurn === 'player') {
+            const ownedUnits = this.unitManager.getOwnedUnits();
+            
+            // If no player units exist, skip player turn
+            if (ownedUnits.length === 0) {
+                debugLog('No player units exist, skipping player turn');
+                this.endPlayerTurn();
+                return;
+            }
+            
+            const allActed = ownedUnits.every(unit => unit.hasActed);
+            
+            if (allActed && ownedUnits.length > 0) {
+                debugLog('All player units have acted, switching to ally turn');
+                this.endPlayerTurn();
+            }
+        }
+        
+        // Check if all ally units have acted
+        if (currentTurn === 'ally') {
+            const alliedUnits = this.unitManager.getAlliedUnits();
+            
+            // If no ally units exist, skip ally turn
+            if (alliedUnits.length === 0) {
+                debugLog('No ally units exist, skipping ally turn');
+                this.endAllyTurn();
+                return;
+            }
+            
+            const allActed = alliedUnits.every(unit => unit.hasActed);
+            
+            if (allActed && alliedUnits.length > 0) {
+                debugLog('All ally units have acted, switching to enemy turn');
+                this.endAllyTurn();
+            }
         }
         
         // Check if all enemy units have acted
-        const enemyUnits = this.unitManager.getEnemyUnits();
-        const allEnemiesActed = enemyUnits.every(unit => unit.hasActed);
-        
-        if (allEnemiesActed && enemyUnits.length > 0 && this.turnIndicator.getCurrentTurn() === 'enemy') {
-            debugLog('All enemy units have acted, switching to player turn');
-            this.endEnemyTurn();
+        if (currentTurn === 'enemy') {
+            const enemyUnits = this.unitManager.getEnemyUnits();
+            
+            // If no enemy units exist, skip enemy turn
+            if (enemyUnits.length === 0) {
+                debugLog('No enemy units exist, skipping enemy turn');
+                this.endEnemyTurn();
+                return;
+            }
+            
+            const allEnemiesActed = enemyUnits.every(unit => unit.hasActed);
+            
+            if (allEnemiesActed && enemyUnits.length > 0) {
+                debugLog('All enemy units have acted, switching to player turn');
+                this.endEnemyTurn();
+            }
         }
     }
     
     endPlayerTurn() {
+        // Clear action menu
+        if (this.clickHandler && this.clickHandler.actionMenu) {
+            this.clickHandler.actionMenu.hide();
+        }
+        
+        // Check if ally units exist before switching
+        const alliedUnits = this.unitManager.getAlliedUnits();
+        if (alliedUnits.length === 0) {
+            debugLog('No ally units exist, skipping to enemy turn');
+            this.endAllyTurn();
+            return;
+        }
+        
+        this.turnIndicator.setAllyTurn();
+        // Start ally turn - restore ally units
+        this.startAllyTurn();
+    }
+    
+    endAllyTurn() {
+        // Clear action menu
+        if (this.clickHandler && this.clickHandler.actionMenu) {
+            this.clickHandler.actionMenu.hide();
+        }
+        
+        // Check if enemy units exist before switching
+        const enemyUnits = this.unitManager.getEnemyUnits();
+        if (enemyUnits.length === 0) {
+            debugLog('No enemy units exist, skipping to player turn');
+            this.endEnemyTurn();
+            return;
+        }
+        
         this.turnIndicator.setEnemyTurn();
         // Start enemy turn - restore enemy units
         this.startEnemyTurn();
@@ -186,15 +270,102 @@ export class GameScene extends Phaser.Scene {
         });
     }
     
-    endEnemyTurn() {
-        this.turnIndicator.setPlayerTurn();
-        // Reset all player units - restore visual state and allow them to act again
-        const ownedUnits = this.unitManager.getOwnedUnits();
-        for (const unit of ownedUnits) {
+    startAllyTurn() {
+        // Reset all ally units - restore visual state and allow them to act again
+        const alliedUnits = this.unitManager.getAlliedUnits();
+        for (const unit of alliedUnits) {
             unit.hasActed = false;
             unit.remainingMovement = unit.movement;
             // Restore visual state (remove gray out, restore opacity)
             this.unitManager.unitRenderer.updateUnitVisualState(unit);
+        }
+        debugLog('Ally turn started - all ally units restored');
+        
+        // Reset game state to waiting command
+        this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+        this.gameState.setSelectedUnit(null);
+        
+        // Process AI for allies
+        this.time.delayedCall(500, () => {
+            this.processAllyAITurn();
+        });
+    }
+    
+    processAllyAITurn() {
+        debugLog('Processing ally AI turn...');
+        
+        // Check if there are any ally units left to act
+        const alliedUnits = this.unitManager.getAlliedUnits();
+        const unitsToAct = alliedUnits.filter(unit => !unit.hasActed && !this.movementSystem.movingUnits.has(unit.id));
+        
+        if (unitsToAct.length === 0) {
+            debugLog('All ally units have acted, ending ally turn');
+            this.endAllyTurn();
+            return;
+        }
+        
+        // Process first ally unit
+        if (this.aiManager.processAllyAITurn()) {
+            // Continue processing after a delay
+            this.time.delayedCall(1000, () => {
+                this.checkTurnEnd();
+                // If still ally turn and there are units to act, continue
+                if (this.turnIndicator.getCurrentTurn() === 'ally') {
+                    const unitsToAct = alliedUnits.filter(unit => !unit.hasActed);
+                    if (unitsToAct.length > 0) {
+                        this.processAllyAITurn();
+                    } else {
+                        // All ally units have acted, end turn
+                        this.endAllyTurn();
+                    }
+                }
+            });
+        } else {
+            // No more AI actions, check if all allies have acted
+            this.time.delayedCall(100, () => {
+                this.checkTurnEnd();
+                // If all allies have acted, end turn
+                if (this.turnIndicator.getCurrentTurn() === 'ally') {
+                    const unitsToAct = alliedUnits.filter(unit => !unit.hasActed);
+                    if (unitsToAct.length === 0) {
+                        this.endAllyTurn();
+                    }
+                }
+            });
+        }
+    }
+    
+    endEnemyTurn() {
+        debugLog('Ending enemy turn, switching to player turn');
+        
+        // Clear action menu
+        if (this.clickHandler && this.clickHandler.actionMenu) {
+            this.clickHandler.actionMenu.hide();
+        }
+        
+        // Check if player units exist before switching
+        const ownedUnits = this.unitManager.getOwnedUnits();
+        if (ownedUnits.length === 0) {
+            debugLog('No player units exist, skipping to ally turn');
+            this.endPlayerTurn();
+            return;
+        }
+        
+        this.turnIndicator.setPlayerTurn();
+        
+        // Reset game state to waiting command
+        this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+        this.gameState.setSelectedUnit(null);
+        
+        // Reset all player units - restore visual state and allow them to act again
+        debugLog(`Resetting ${ownedUnits.length} player units`);
+        for (const unit of ownedUnits) {
+            debugLog(`Resetting unit ${unit.name}: hasActed was ${unit.hasActed}, setting to false`);
+            unit.hasActed = false;
+            unit.remainingMovement = unit.movement;
+            // Restore visual state (remove gray out, restore opacity)
+            this.unitManager.unitRenderer.updateUnitVisualState(unit);
+            debugLog(`Unit ${unit.name} reset: hasActed=${unit.hasActed}, remainingMovement=${unit.remainingMovement}`);
         }
         debugLog('Player turn started - all player units restored');
     }
@@ -232,6 +403,14 @@ export class GameScene extends Phaser.Scene {
             // No more AI actions, check if all enemies have acted
             this.time.delayedCall(100, () => {
                 this.checkTurnEnd();
+                // If all enemies have acted, end enemy turn
+                if (this.turnIndicator.getCurrentTurn() === 'enemy') {
+                    const enemyUnits = this.unitManager.getEnemyUnits();
+                    const allEnemiesActed = enemyUnits.every(unit => unit.hasActed);
+                    if (allEnemiesActed && enemyUnits.length > 0) {
+                        this.endEnemyTurn();
+                    }
+                }
             });
         }
     }

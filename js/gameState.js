@@ -5,6 +5,7 @@ export class GameStateManager {
         this.scene = scene;
         this.currentState = CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND;
         this.selectedUnit = null;
+        this.pairUpData = null; // Store pair up selection data
         
         debugLog('GameStateManager initialized, starting in:', this.currentState);
     }

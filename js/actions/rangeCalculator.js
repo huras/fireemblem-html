@@ -103,9 +103,15 @@ export class RangeCalculator {
                     const attackY = tile.y + dy;
                     
                     // Check if there's an enemy unit at this position
+                    // Enemy depends on the unit's type (owned units attack enemy units, enemy units attack owned units)
                     const targetUnit = this.unitManager.getUnitAt(attackX, attackY);
-                    if (targetUnit && targetUnit.type === CONFIG.UNIT_TYPES.ENEMY) {
-                        attackRange.add(`${attackX},${attackY}`);
+                    if (targetUnit) {
+                        const isEnemy = (unit.type === CONFIG.UNIT_TYPES.OWNED && targetUnit.type === CONFIG.UNIT_TYPES.ENEMY) ||
+                                       (unit.type === CONFIG.UNIT_TYPES.ENEMY && targetUnit.type === CONFIG.UNIT_TYPES.OWNED) ||
+                                       (unit.type === CONFIG.UNIT_TYPES.ENEMY && targetUnit.type === CONFIG.UNIT_TYPES.ALLIED);
+                        if (isEnemy) {
+                            attackRange.add(`${attackX},${attackY}`);
+                        }
                     }
                 }
             }
@@ -124,8 +130,13 @@ export class RangeCalculator {
                 const attackY = unit.tileY + dy;
                 
                 const targetUnit = this.unitManager.getUnitAt(attackX, attackY);
-                if (targetUnit && targetUnit.type === CONFIG.UNIT_TYPES.ENEMY) {
-                    attackRange.add(`${attackX},${attackY}`);
+                if (targetUnit) {
+                    const isEnemy = (unit.type === CONFIG.UNIT_TYPES.OWNED && targetUnit.type === CONFIG.UNIT_TYPES.ENEMY) ||
+                                   (unit.type === CONFIG.UNIT_TYPES.ENEMY && targetUnit.type === CONFIG.UNIT_TYPES.OWNED) ||
+                                   (unit.type === CONFIG.UNIT_TYPES.ENEMY && targetUnit.type === CONFIG.UNIT_TYPES.ALLIED);
+                    if (isEnemy) {
+                        attackRange.add(`${attackX},${attackY}`);
+                    }
                 }
             }
         }
