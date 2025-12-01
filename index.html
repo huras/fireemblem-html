@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fire Emblem HTML</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.0/dist/phaser.min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background-color: #1a1a1a;
+        }
+        #turn-indicator {
+            width: 800px;
+            padding: 10px;
+            background-color: #2a2a2a;
+            border: 2px solid #333;
+            border-bottom: none;
+            color: #ffffff;
+            text-align: center;
+            font-size: 18px;
+            font-weight: bold;
+        }
+        #turn-indicator.player-turn {
+            background-color: #003366;
+            border-color: #0066cc;
+        }
+        #turn-indicator.enemy-turn {
+            background-color: #660000;
+            border-color: #cc0000;
+        }
+        #game-container {
+            border: 2px solid #333;
+            position: relative;
+        }
+        
+        /* UI Elements */
+        .ui-tooltip {
+            position: absolute;
+            background-color: rgba(0, 0, 0, 0.8);
+            border: 2px solid #ffffff;
+            padding: 5px;
+            color: #ffffff;
+            font-size: 12px;
+            pointer-events: none;
+            z-index: 1000;
+            min-width: 150px;
+        }
+        
+        .ui-action-menu {
+            position: absolute;
+            background-color: rgba(0, 0, 0, 0.9);
+            border: 2px solid #ffffff;
+            padding: 5px;
+            z-index: 2000;
+            min-width: 120px;
+        }
+        
+        .ui-action-menu button {
+            display: block;
+            width: 100%;
+            padding: 5px;
+            margin: 2px 0;
+            background-color: #333333;
+            border: 1px solid #ffffff;
+            color: #ffffff;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        
+        .ui-action-menu button:hover {
+            background-color: #555555;
+        }
+        
+        .ui-modal {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.7);
+            z-index: 3000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        
+        .ui-modal-content {
+            background-color: #1a1a1a;
+            border: 3px solid #ffffff;
+            padding: 20px;
+            max-width: 600px;
+            max-height: 80vh;
+            overflow-y: auto;
+            color: #ffffff;
+        }
+        
+        .ui-modal button {
+            padding: 10px 20px;
+            margin: 5px;
+            background-color: #333333;
+            border: 2px solid #ffffff;
+            color: #ffffff;
+            cursor: pointer;
+            font-size: 18px;
+        }
+        
+        .ui-modal button:hover {
+            background-color: #555555;
+        }
+        
+        .ui-modal button.confirm {
+            background-color: #00aa00;
+        }
+        
+        .ui-modal button.confirm:hover {
+            background-color: #00cc00;
+        }
+        
+        .ui-modal button.cancel {
+            background-color: #aa0000;
+        }
+        
+        .ui-modal button.cancel:hover {
+            background-color: #cc0000;
+        }
+    </style>
+</head>
+<body>
+    <div id="turn-indicator" class="player-turn">Player Turn</div>
+    <div id="game-container"></div>
+    <script type="module" src="js/main.js"></script>
+</body>
+</html>
+

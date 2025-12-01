@@ -1,0 +1,173 @@
+import { CONFIG, debugLog } from '../config.js';
+import { ActionMenu } from '../actions/actionMenu.js';
+
+export class ClickHandler {
+    constructor(scene, gameState, mapSystem, unitManager, rangeCalculator, movementSystem) {
+        this.scene = scene;
+        this.gameState = gameState;
+        this.mapSystem = mapSystem;
+        this.unitManager = unitManager;
+        this.rangeCalculator = rangeCalculator;
+        this.movementSystem = movementSystem;
+        this.actionMenu = new ActionMenu(scene, gameState, unitManager, rangeCalculator, movementSystem);
+        
+        this.setupClickHandling();
+        debugLog('ClickHandler initialized');
+    }
+    
+    setupClickHandling() {
+        // Make the entire game area clickable
+        this.scene.input.on('pointerdown', (pointer) => {
+            this.handleClick(pointer);
+        });
+    }
+    
+    handleClick(pointer) {
+        // Check if action menu is open - if so, check if click is on menu
+        if (this.actionMenu.menuElement) {
+            const menuRect = this.actionMenu.menuElement.getBoundingClientRect();
+            const containerBounds = document.getElementById('game-container').getBoundingClientRect();
+            const clickX = pointer.x;
+            const clickY = pointer.y;
+            
+            // Check if click is within menu bounds
+            if (clickX >= menuRect.left - containerBounds.left && 
+                clickX <= menuRect.right - containerBounds.left &&
+                clickY >= menuRect.top - containerBounds.top && 
+                clickY <= menuRect.bottom - containerBounds.top) {
+                debugLog('Click on action menu, letting menu handle it');
+                return;
+            }
+        }
+        
+        // Convert pixel coordinates to tile coordinates
+        const tileX = Math.floor(pointer.worldX / CONFIG.TILE_DISPLAY_SIZE);
+        const tileY = Math.floor(pointer.worldY / CONFIG.TILE_DISPLAY_SIZE);
+        
+        debugLog(`Click at tile (${tileX}, ${tileY}) in state: ${this.gameState.getState()}`);
+        
+        const tile = this.mapSystem.getTileAt(tileX, tileY);
+        if (!tile) {
+            debugLog('Click on invalid tile');
+            return;
+        }
+        
+        const unit = this.unitManager.getUnitAt(tileX, tileY);
+        
+        if (this.gameState.isPlayerTurnWaitingCommand()) {
+            this.handleClickWaitingCommand(tileX, tileY, unit);
+        } else if (this.gameState.isPlayerActionDefinition()) {
+            this.handleClickActionDefinition(tileX, tileY, unit);
+        }
+    }
+    
+    handleClickWaitingCommand(tileX, tileY, unit) {
+        debugLog('Handling click in PLAYER_TURN_WAITING_COMMAND state');
+        
+        if (unit) {
+            if (unit.type === CONFIG.UNIT_TYPES.OWNED) {
+                // Check if unit has already acted this turn
+                if (unit.hasActed) {
+                    debugLog(`Unit ${unit.name} has already acted this turn, cannot select`);
+                    return;
+                }
+                
+                // Click on owned unit -> show action menu immediately
+                debugLog(`Selected owned unit: ${unit.name}`);
+                // Reset remaining movement when unit is selected (if not already set)
+                if (unit.remainingMovement === undefined) {
+                    unit.remainingMovement = unit.movement;
+                }
+                this.gameState.setSelectedUnit(unit);
+                this.gameState.setState(CONFIG.STATES.PLAYER_ACTION_DEFINITION);
+                // Recalculate and show ranges for selected unit
+                this.scene.updateSelectedUnitRanges();
+                // Show action menu with available actions
+                this.actionMenu.showInitialMenu(unit, tileX, tileY);
+            } else if (unit.type === CONFIG.UNIT_TYPES.ENEMY) {
+                // Click on enemy unit -> show purple attack areas
+                debugLog(`Clicked enemy unit: ${unit.name}, showing attack areas`);
+                const walkRange = this.rangeCalculator.calculateWalkRange(unit, unit.tileX, unit.tileY);
+                const attackRange = this.rangeCalculator.calculateAttackRange(unit, walkRange);
+                // Show purple attack areas
+                this.scene.hoverHandler.rangeVisualization.showAttackRange(attackRange, CONFIG.UNIT_TYPES.ENEMY);
+            }
+            // Click on allied unit -> nothing
+        }
+        // Click on empty tile -> nothing
+    }
+    
+    handleClickActionDefinition(tileX, tileY, unit) {
+        debugLog('Handling click in PLAYER_ACTION_DEFINITION state');
+        
+        const selectedUnit = this.gameState.getSelectedUnit();
+        if (!selectedUnit) {
+            debugLog('No unit selected, returning to waiting command');
+            this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+            return;
+        }
+        
+        // Calculate range for selected unit
+        const walkRange = this.rangeCalculator.calculateWalkRange(
+            selectedUnit,
+            selectedUnit.tileX,
+            selectedUnit.tileY
+        );
+        const attackRange = this.rangeCalculator.calculateAttackRange(selectedUnit, walkRange);
+        const inRange = this.rangeCalculator.isInRange(tileX, tileY, walkRange);
+        
+        if (unit) {
+            if (unit.type === CONFIG.UNIT_TYPES.OWNED) {
+                // Click on different owned unit
+                if (unit.id !== selectedUnit.id) {
+                    if (inRange) {
+                        // Show action menu
+                        debugLog(`Showing action menu for owned unit: ${unit.name}`);
+                        this.actionMenu.showMenu(selectedUnit, unit, tileX, tileY);
+                    } else {
+                        // Out of range -> return to waiting command
+                        debugLog('Unit out of range, returning to waiting command');
+                        this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+                        this.gameState.setSelectedUnit(null);
+                    }
+                } else {
+                    // Same unit -> show action menu with Wait option
+                    debugLog('Clicked same unit, showing action menu');
+                    this.actionMenu.showMenuForSelf(selectedUnit, tileX, tileY);
+                }
+            } else if (unit.type === CONFIG.UNIT_TYPES.ALLIED) {
+                // Click on allied unit
+                if (inRange) {
+                    debugLog(`Showing action menu for allied unit: ${unit.name}`);
+                    this.actionMenu.showMenu(selectedUnit, unit, tileX, tileY);
+                } else {
+                    debugLog('Allied unit out of range, returning to waiting command');
+                    this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+                    this.gameState.setSelectedUnit(null);
+                }
+            } else if (unit.type === CONFIG.UNIT_TYPES.ENEMY) {
+                // Click on enemy unit
+                if (inRange || this.rangeCalculator.isInRange(tileX, tileY, attackRange)) {
+                    debugLog(`Showing attack menu for enemy unit: ${unit.name}`);
+                    this.actionMenu.showAttackMenu(selectedUnit, unit, tileX, tileY);
+                } else {
+                    debugLog('Enemy unit out of range, returning to waiting command');
+                    this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+                    this.gameState.setSelectedUnit(null);
+                }
+            }
+        } else {
+            // Click on empty tile
+            if (inRange) {
+                // Move unit
+                debugLog(`Moving unit to (${tileX}, ${tileY})`);
+                this.movementSystem.moveUnitTo(selectedUnit, tileX, tileY);
+            } else {
+                debugLog('Tile out of range, returning to waiting command');
+                this.gameState.setState(CONFIG.STATES.PLAYER_TURN_WAITING_COMMAND);
+                this.gameState.setSelectedUnit(null);
+            }
+        }
+    }
+}
+
